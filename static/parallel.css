@@ -1,0 +1,26 @@
+.assistant-off .assistant,.assistant-off #resizer{display:none}
+.reader.parallel{display:grid;grid-template-columns:minmax(0,var(--split,55%)) 8px minmax(0,1fr);grid-template-rows:54px minmax(0,1fr) 30px}
+.parallel .reader-toolbar,.parallel .reader-footer{grid-column:1/-1;height:auto;overflow-x:auto;white-space:nowrap}
+.parallel .reader-toolbar{grid-row:1}
+.parallel .reader-footer{grid-row:3}
+.parallel #pdf-scroll{grid-area:2/1;min-width:0}
+#split-bar{grid-area:2/2;cursor:col-resize;background:linear-gradient(90deg,#e0e7e1 35%,#a3bbae 35% 65%,#e0e7e1 65%);touch-action:none}
+#split-bar:hover{background:#45846d}
+#side{grid-area:2/3;min-width:0;background:#fff;display:flex;flex-direction:column;color:#21372d}
+#side-tools{background:#f5f8f4;border-bottom:1px solid #dfe7df;padding:12px 16px 9px;display:flex;gap:7px;align-items:center;flex-wrap:wrap;font-size:13px}
+#side button,#side select,#side input,#ai-toggle{border:1px solid #cedbd2;background:white;color:#205940;padding:5px 8px;border-radius:6px;font-size:13px}
+#side button:hover,#side #execute{background:#16664d;color:white}
+#side input[type=number]{width:58px}
+#side-status{width:100%;font-size:12px;color:#4e6d60}
+#side-text{overflow:auto;padding:0 clamp(16px,4%,42px) 40vh;scrollbar-gutter:stable;overflow-anchor:none}
+#side-text h3{font-size:13px;color:#48725c;letter-spacing:1px;border-bottom:1px solid #d6e4d9;padding:12px 0}
+#side article{padding:12px;border-radius:8px;line-height:1.85;font-size:17px;overflow-wrap:anywhere;cursor:pointer;white-space:pre-wrap}
+#side article:hover,#side article.chosen{background:#eef6f0}
+#side article small{display:block;color:#74847a;font:14px/1.6 Georgia,serif}
+#side article button{margin:6px 6px 0 0;font-size:12px;padding:3px 7px}
+#side article strong{font-size:13px;color:#b44632}
+.locate-flash{position:absolute;pointer-events:none;z-index:6;background:#ffda5166;outline:2px solid #cb9c26}
+#ai-toggle{white-space:nowrap}
+.reader-toolbar{overflow-x:auto}
+
+.translation-only #paragraphs{padding-bottom:70vh}

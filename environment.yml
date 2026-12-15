@@ -1,0 +1,10 @@
+name: ai4pdf-local
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - -r requirements.txt
+# Developers running tests can also run: pip install -r requirements-dev.txt

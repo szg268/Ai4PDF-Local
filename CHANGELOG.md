@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.8-local.1 — 2026-12-15
+
+本版本是基于 `Teslajia/Ai4PDF v1.1.8`（`2fcb64f9d17df191cf338544d34c380d906c01d9`）的派生发行版。
+
+- 新增左原文、右译文双栏对照模式（`static/parallel.js`、`static/parallel.css`），支持阅读联动、边读边翻预取与范围翻译。
+- 新增本地 Ollama `translategemma:12b` 适配层（`local_model.py`），支持单句/超长段切分、请求去重与写回前完整性校验，不自动回退云端。
+- 新增 IEEE 报头/首字下沉修正与参考文献过滤（`ref_filter.py`），支持按文档保存开关。
+- 新增 `.zh.json` 译文与阅读锚点导出/恢复接口（`recovery.py`）。
+- 新增 Windows 一键启停脚本（`start-local.cmd`、`start-local.ps1`、`stop-local.cmd`）、环境配置（`environment.yml`、`requirements-dev.txt`）及 `AGPL-3.0-only` 合规声明文档。
+
 ## 1.1.8 — 2026-12-07
 
 - **集合公式切分：** 修复行内集合、求值范围和多层上下标被拆成多个译文块的问题。同一行中紧邻的数学片段按字形和基线重新归并，避免页内表格产生的分栏判断截断上方正文。

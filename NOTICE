@@ -13,3 +13,21 @@ Third-party software retains its original copyright and license notices.
 The installed _internal/legal directory includes the application source,
 license text and THIRD_PARTY_NOTICES.md. Release assets also include the
 matching PyMuPDF / MuPDF source archive.
+
+Modifications
+=============
+
+Ai4PDF-Local, version 1.1.8-local.1, is a modified derivative work based on
+Teslajia/Ai4PDF v1.1.8 (commit 2fcb64f9d17df191cf338544d34c380d906c01d9).
+These modifications were made by szg268 on 2026-12-15.
+
+The following files were modified:
+app.py, local_model.py, recovery.py, ref_filter.py, static/parallel.js,
+static/parallel.css, static/app.js, static/index.html, start-local.ps1,
+start-local.cmd, stop-local.cmd, environment.yml, requirements-dev.txt,
+THIRD_PARTY_NOTICES.md, docs/LOCAL-READER.md, and the regression tests
+tests/test_local_reader.py, tests/test_parallel.py, tests/test_recovery.py,
+tests/test_ref_filter.py, and tests/test_frontend_startup.py.
+
+This modified work as a whole is distributed under the terms of the GNU
+Affero General Public License, version 3 (AGPL-3.0-only).

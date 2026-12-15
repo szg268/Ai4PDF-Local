@@ -27,6 +27,9 @@ const reading=new ReadingPosition({getDocument:()=>doc,getMode:()=>mode,getParag
 let selection = null, quotedText = '', annotationEdit = null, observer, renderGeneration = 0, opening = false;
 let translating = false, pauseTranslation = false, translationAbort = null, chatAbort = null, chatBusy = false;
 let toastTimer, scrollTimer, resizeTimer, autoSave = Promise.resolve();
+import {parallelReader} from './parallel.js';
+const localEdition=location.port==='8766';
+let parallel;
 let config = {};
 let retryDraft=null;
 let collapsedTranslations=new Set();
@@ -38,7 +41,7 @@ const bilingualResizeObserver=new ResizeObserver(entries=>{
   for(const {target} of entries)if(target.classList.contains('source-crop'))scaleSourceCrop(target);else drawTranslationAnnotations(target);
 });
 try { config = JSON.parse(localStorage.getItem('paperdesk.config') || '{}'); } catch { /* invalid old settings */ }
-config = { baseUrl:'', model:'', displayName:'', reasoningEffort:'default', recentModels:[], apiKey:'', rememberKey:false, ...config };
+config = { baseUrl:localEdition?'http://127.0.0.1:11434/v1':'', model:localEdition?'translategemma:12b':'', displayName:'', reasoningEffort:'default', recentModels:[], apiKey:'', rememberKey:false, ...config };
 const reasoningLabels = {default:'跟随模型默认',none:'关闭（none）',minimal:'极低（minimal）',low:'低（low）',medium:'中（medium）',high:'高（high）',xhigh:'极高（xhigh）',max:'最高（max）'};
 config.reasoningEffort=normalizeEffort(config);
 config.recentModels=Array.isArray(config.recentModels)?config.recentModels.filter(m=>typeof m==='string'&&m.trim()).slice(0,12):[];
@@ -62,6 +65,7 @@ const updatesUI=new UpdatesUI({api,busy:()=>chatBusy||translating||opening||libr
 const translationParagraphs=()=>doc?.translationParagraphs || doc?.paragraphs || [];
 const layoutEditor=new LayoutEditor({api,notify:toast,documentId:()=>doc?.id,busy:()=>translating||opening,onSave:async(result,number,id)=>{
   if(doc?.id!==id)return;
+  parallel?.reset();
   doc.translationParagraphs=result.translationParagraphs;doc.manualPages=result.manualPages;doc.manualRevision=result.manualRevision;
   translationLayout={id,data:result.layout,promise:null,error:false};
   renderParagraphs();if(drawer==='annotations')renderDrawer();
@@ -113,6 +117,7 @@ async function openById(id) {
   catch(e) { toast(e.message,true); } finally { opening=false; busyLoading(false); }
 }
 async function openDocument(data) {
+  parallel?.reset();
   reading.save();
   annotationActions.hide();
   await autoSave;
@@ -150,12 +155,14 @@ async function openDocument(data) {
   $('#reader-meta').textContent=`${doc.pageCount} 页 · ${doc.paragraphs.length} 个文字段落`;
   $('#reader-hint').textContent=doc.paragraphs.length ? '选中文字即可高亮、批注或向 AI 提问' : '未提取到文字：扫描版需要先进行 OCR';
   restoreTranslationRange();
-  renderMessages(); updateAnnotationCount(); closeDrawer(); switchMode('pdf',{sync:false});
+  renderMessages(); updateAnnotationCount(); closeDrawer(); switchMode(parallel?.choice()||'pdf',{sync:false});
   await buildPages(); renderParagraphs();
-  if(savedPosition)reading.restore(savedPosition,{exact:savedPosition.mode==='pdf'});
+  if(parallel?.active())parallel.restore(doc.state.anchor?.page===currentPage?doc.state.anchor:null);
+  else if(savedPosition)reading.restore(savedPosition,{exact:savedPosition.mode==='pdf'});
   if (!doc.paragraphs.length) toast('这份 PDF 没有可提取的文字。可阅读原版，翻译和文字问答需要先 OCR。',true);
 }
 async function closeDocument(){
+  parallel?.reset();
   reading.save();readingHistory=[];lastViewSwitch=null;clearTimeout(readingSaveTimer);$('#reading-back').hidden=true;references.reset();
   annotationActions.hide();
   clearTimeout(scrollTimer);clearTimeout(resizeTimer);renderGeneration++;bilingualGeneration++;
@@ -172,13 +179,17 @@ async function closeDocument(){
   renderMessages();switchMode('pdf');if(previous)await previous.loadingTask.destroy().catch(()=>{});
 }
 function switchMode(value,{sync=true}={}) {
+  const wasSplit=parallel?.active(), nextSplit=value==='parallel';
+  if(nextSplit&&!requireDoc())return;
+  parallel?.show(value,sync);
+  if(nextSplit)value='pdf';
   annotationActions.hide();
   if (value!=='pdf' && !requireDoc()) return;
   const before=sync?reading.capture():null,oldMode=mode;
   if(before)reading.save(before);
   const oldTop=$(oldMode==='pdf'?'#pdf-scroll':'#translation-view').scrollTop;
   const returning=before&&value!==oldMode&&lastViewSwitch?.from===value&&lastViewSwitch.to===oldMode&&Math.abs(oldTop-lastViewSwitch.top)<4;
-  mode=value; $('#pdf-tab').classList.toggle('active',value==='pdf'); $('#translation-tab').classList.toggle('active',value==='translation');
+  mode=value; $('#pdf-tab').classList.toggle('active',value==='pdf'&&!nextSplit); $('#translation-tab').classList.toggle('active',value==='translation');
   $('#translated-tab').classList.toggle('active',value==='translated');
   $('#pdf-scroll').hidden=value!=='pdf' || !doc; $('#translation-view').hidden=value==='pdf'||!doc;
   $('#pdf-tools').hidden=value!=='pdf'; $('#translation-tools').hidden=value==='pdf';
@@ -194,6 +205,7 @@ function switchMode(value,{sync=true}={}) {
     lastViewSwitch={from:oldMode,to:value,anchor:before,top:$(value==='pdf'?'#pdf-scroll':'#translation-view').scrollTop};
     reading.save();
   }
+  if(sync&&doc&&wasSplit!==nextSplit&&parallel)buildPages().then(()=>parallel.restore({page:currentPage,offset:0}));
 }
 
 async function buildPages() {
@@ -274,7 +286,7 @@ function goPage(n,persist=true,{remember=true}={}) {
   const before=mode!=='pdf'?reading.capture():null;
   if(before&&persist&&remember)rememberReading();
   n=Math.max(1,Math.min(doc.pageCount,Number(n)||1)); currentPage=n;
-  switchMode('pdf',{sync:false}); $('#page-number').value=n;
+  if(parallel?.active())parallel.jump(n);else switchMode('pdf',{sync:false}); $('#page-number').value=n;
   const v=pageViews.get(n); if (v) $('#pdf-scroll').scrollTop=v.el.offsetTop-$('#pages').offsetTop;
   if(before)lastViewSwitch={from:before.mode,to:'pdf',anchor:before,top:$('#pdf-scroll').scrollTop};
   reading.save();
@@ -442,8 +454,14 @@ async function renderDrawer() {
 }
 
 function translationKey(p) {return `${$('#target-language').value}:${p.id}`;}
+function existingChinese(p,language=$('#target-language').value){
+  if(!localEdition||language!=='简体中文'||p.manual||config.model!=='translategemma:12b')return false;
+  const text=p.translationSource||p.text||'';
+  return (text.match(/[\u4e00-\u9fff]/g)||[]).length*3>(text.match(/[a-zA-Z]/g)||[]).length;
+}
 function translationValue(p,language=$('#target-language').value) {
   if(!p || p.translatable===false)return '';
+  if(existingChinese(p,language))return p.translationSource||p.text;
   const key=`${language}:${p.id}`,savedSource=doc.state.translationSources?.[key];
   if(p.translationSourceHash && savedSource!==p.translationSourceHash && (savedSource || p.translationSource!==p.text))return '';
   return doc.state.translations[key] || '';
@@ -662,12 +680,14 @@ async function translateParagraph(p,force=false) {
   if(drawer==='annotations')renderDrawer();
 }
 async function translateSingle(p,force) {
+  if(parallel)return parallel.manual([p],force);
   if(translating || !requireConfig())return;
   translating=true;pauseTranslation=false;updateTranslationProgress();
   try{await translateParagraph(p,force);}catch(e){updateParagraph(p,e.message);toast(e.message,true);}
   finally{translating=false;translationAbort=null;updateTranslationProgress();}
 }
 async function translateAll() {
+  if(parallel)return parallel.batch(rangeParagraphs(),'指定范围');
   if(translating){pauseTranslation=true;updateTranslationProgress();toast('当前段落完成后暂停，已完成的译文会保留。');return;}
   if(!requireDoc())return;
   const range=translationRange(), paragraphs=rangeParagraphs(range);
@@ -841,7 +861,7 @@ $('#open-sample').onclick=async()=>{try{const r=await fetch('/static/sample.pdf'
 $('#pdf-tab').onclick=()=>switchMode('pdf');$('#translation-tab').onclick=()=>switchMode('translation');$('#translated-tab').onclick=()=>switchMode('translated');
 $('#reading-back').onclick=backToReading;
 $('#prev').onclick=()=>goPage(currentPage-1);$('#next').onclick=()=>goPage(currentPage+1);$('#page-number').onchange=e=>goPage(e.target.value);
-$('#zoom').onchange=()=>buildPages().catch(e=>toast(e.message,true));$('#pdf-scroll').onscroll=onScroll;
+$('#zoom').onchange=()=>(parallel?.active()?parallel.resize():buildPages()).catch(e=>toast(e.message,true));$('#pdf-scroll').onscroll=onScroll;
 $('#pages').addEventListener('mouseup',()=>setTimeout(captureSelection,10));
 $('#paragraphs').addEventListener('mouseup',()=>setTimeout(captureSelection,10));
 $('#paragraphs').addEventListener('copy',e=>{
@@ -872,7 +892,7 @@ $('#settings-form').onsubmit=e=>{e.preventDefault();if(!saveConfig(settingsValue
 $('#test-connection').onclick=async()=>{if(!$('#settings-form').reportValidity())return;const result=$('#connection-result');result.className='connection-result';result.textContent='正在连接…';$('#test-connection').disabled=true;try{const r=await api('/api/test',{method:'POST',body:{config:requestConfig(settingsValues())}});result.textContent='连接成功 · '+r.message;}catch(e){result.textContent=e.message;result.classList.add('error');}finally{$('#test-connection').disabled=false;}};
 $('#chat-form').onsubmit=sendChat;$('#question').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendChat();}};
 $('#stop-chat').onclick=()=>chatAbort?.abort();$('#clear-chat').onclick=()=>{if(!requireDoc()||chatBusy)return;if(doc.state.messages.length&&!confirm(t('清空这份文档的对话记录？')))return;doc.state.messages=[];chatImages.clear();retryDraft=null;$('#question').value='';setQuote('');renderMessages();saveState({messages:[]});};
-$('#translate-all').onclick=translateAll;$('#target-language').onchange=()=>{try{localStorage.setItem('paperdesk.translationLanguage',$('#target-language').value);}catch{}renderParagraphs();};$('#export-translation').onclick=exportTranslation;
+$('#translate-all').onclick=translateAll;$('#target-language').onchange=()=>{parallel?.reset();try{localStorage.setItem('paperdesk.translationLanguage',$('#target-language').value);}catch{}renderParagraphs();};$('#export-translation').onclick=exportTranslation;
 $('#translation-from').oninput=$('#translation-to').oninput=changeTranslationRange;
 $('#translation-full').onclick=()=>{if(!doc||translating)return;$('#translation-from').value=1;$('#translation-to').value=doc.pageCount;changeTranslationRange();};
 $('#translation-display').onchange=()=>{localStorage.setItem('paperdesk.display',$('#translation-display').value);translationLayout.error=false;renderParagraphs();};
@@ -891,6 +911,12 @@ $('#resizer').onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.pre
 window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(doc&&mode==='pdf'&&$('#zoom').value==='fit')buildPages().catch(e=>toast(e.message,true));},300);});
 window.addEventListener('beforeunload',e=>{reading.save();if(chatBusy||translating){e.preventDefault();e.returnValue='';}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#selection-toolbar').hidden=true;});
+if(localEdition)parallel=parallelReader({
+  $,api,toast,rows:translationParagraphs,value:translationValue,existingChinese,config:requestConfig,save:saveState,
+  refresh(p){updateParagraph(p);updateTranslationProgress();},build:buildPages,math:renderTranslationMath,
+  markdown:exportTranslation,switchTo:switchMode,get doc(){return doc},get page(){return currentPage},
+  get views(){return pageViews},get saved(){return autoSave},get pdf(){return pdf}
+});
 wireSuggestions();modelStatus();
 $('#system-language').value=getLocale();
 $('#system-language').onchange=()=>{

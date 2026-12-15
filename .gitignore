@@ -15,3 +15,10 @@ pytest-cache-files-*/
 *.log
 .env
 .env.*
+.copilot-delegate-runs/
+runs/
+.vscode/
+.idea/
+*.pyc
+.DS_Store
+Thumbs.db

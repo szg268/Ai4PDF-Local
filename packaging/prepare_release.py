@@ -23,6 +23,9 @@ SOURCE_FILES = (
     'runtime_paths.py', 'version.py', 'updates.py', 'desktop_update.py', 'reasoning.py', 'layout.py', 'library.py', 'manual_layout.py',
     'pdf_geometry.py', 'inline_math.py', 'structured_text.py', 'translation_policy.py', 'translation_visuals.py', 'table_regions.py', 'figure_regions.py', 'references.py', 'requirements.txt', 'requirements-desktop.txt',
     'requirements-build.lock', 'package.json', 'package-lock.json', 'setup.ps1', 'start.cmd', 'start.ps1',
+    'local_model.py', 'recovery.py', 'ref_filter.py', 'start-local.cmd',
+    'start-local.ps1', 'stop-local.cmd', 'environment.yml', 'requirements-dev.txt',
+    'THIRD_PARTY_NOTICES.md',
 )
 SOURCE_DIRS = ('static', 'tests', 'packaging', '.github', 'docs')
 

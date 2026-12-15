@@ -70,7 +70,9 @@ def test_pdf_starts_without_promise_try(browser, services):
 def test_failed_module_shows_diagnostics_and_logs(browser, services, caplog):
     page = browser.new_page()
     page.route('**/static/selection.js', lambda route: route.abort())
-    page.goto(services[0])
+    # The diagnostic POST runs asynchronously after the error panel is shown.
+    with page.expect_response('**/api/frontend-diagnostics'):
+        page.goto(services[0])
     expect(page.locator('#startup-title')).to_have_text('页面启动失败')
     expect(page.locator('#startup-details')).to_contain_text('module_load')
     expect(page.locator('#startup-copy')).to_be_visible()

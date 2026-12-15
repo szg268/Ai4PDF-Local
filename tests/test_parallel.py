@@ -1,0 +1,59 @@
+import pymupdf as fitz
+from test_browser import browser, services
+
+def test_parallel(browser,services):
+ url=services[0]+'/'
+ # Use the upstream isolated temporary document library.
+ pdf=fitz.open()
+ for n in range(1,9):
+  page=pdf.new_page()
+  if n!=7:
+   page.insert_text((70,170),'Research document for testing navigation on page number '+str(n)+'.')
+   page.insert_text((70,350),'Our results show lower delay and higher throughput in this experiment.')
+  if n==6:page.set_rotation(90)
+ payload=pdf.tobytes()
+ p=browser.new_page(viewport={'width':1440,'height':900})
+ p.set_default_timeout(12000)
+ errors=[];jobs=[];docs={};fail=False
+ p.on('pageerror',lambda e:errors.append(str(e)))
+ def response(r):
+  if r.request.method=='POST' and r.url==url+'api/documents':
+   d=r.json();docs.update({x['id']:x for x in d.get('translationParagraphs',d['paragraphs'])})
+ p.on('response',response)
+ def mock(route):
+  x=route.request.post_data_json
+  assert set(x)=={'config','paragraphId','language','force'}
+  item=docs[x['paragraphId']];jobs.append(item['page'])
+  if fail:route.fulfill(status=400,json={'error':'API 连接失败'})
+  else:route.fulfill(json={'text':'测试译文','sourceHash':item['translationSourceHash'],'cached':False})
+ p.route('**/translate',mock)
+ def local(route):
+  r=route.fetch();route.fulfill(response=r,body=r.text().replace("location.port==='8766'", 'true'))
+ p.route('**/static/app.js*',local)
+ p.goto(url);p.wait_for_selector('#parallel-tab')
+ p.set_input_files('#file-input',dict(name='navigation.pdf',mimeType='application/pdf',buffer=payload))
+ p.wait_for_selector('#side article');p.wait_for_timeout(1800)
+ print('auto',jobs,errors)
+ assert set(jobs)=={1,2,3}
+ p.wait_for_timeout(600);assert max(jobs)==3
+ def jump(n):
+  p.fill('#page-number',str(n));p.press('#page-number','Enter')
+ jump(4);jump(6);p.wait_for_timeout(1600)
+ print('rapid navigation',jobs,p.locator('#leaf-7').inner_text())
+ assert set(jobs)=={1,2,3,6,8}
+ p.select_option('#scope','selected')
+ p.locator('#side article[data-pid^=p6-]').first.click(position={'x':5,'y':6})
+ assert p.locator('.locate-flash').count()==1
+ assert '此页无可提取正文' in p.locator('#leaf-7').inner_text()
+ jump(5);p.wait_for_timeout(800)
+ assert 5 not in jobs
+ p.locator('.page[data-page-number="5"] .textLayer span').first.click()
+ p.wait_for_timeout(200)
+ assert p.locator('#side .chosen').get_attribute('data-pid').startswith('p5-')
+ fail=True;p.click('#execute');p.wait_for_timeout(500)
+ print('failure',jobs,p.locator('#side-status').inner_text())
+ assert '已暂停' in p.locator('#side-status').inner_text()
+ fail=False;p.click('#hold');p.wait_for_timeout(500)
+ print('retry',jobs,p.locator('#side-status').inner_text())
+ assert jobs.count(5)==2 and not errors
+ p.close()

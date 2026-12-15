@@ -49,7 +49,7 @@ def fail(message, code=400):
 
 @app.get('/api/health')
 def health():
-    return jsonify(application='Ai4PDF', version=VERSION, instance=instance_id(CONFIG_ROOT))
+    return jsonify(application='Ai4PDF', version=VERSION, localReader=True, localVersion='1.1.8-local.1', instance=instance_id(CONFIG_ROOT))
 
 
 @app.before_request
@@ -148,7 +148,27 @@ def read_doc(doc_id):
     d['paragraphs'] = [p | policy['paragraphs'].get(p['id'],{}) for p in d['paragraphs']]
     d['automaticParagraphs'] = policy.get('structuredParagraphs',d['paragraphs'])
     from manual_layout import apply_document
-    return apply_document(d,read_manual(doc_id))
+    d = apply_document(d,read_manual(doc_id))
+    from ref_filter import mark_references
+    rows = d.get('translationParagraphs',d['paragraphs'])
+    for title, body in zip(rows, rows[1:]):
+        # IEEE drop caps can be attached to the preceding section title.
+        if title.get('manual') or body.get('manual') or title['page'] != body['page']:
+            continue
+        heading = title.get('translationSource', title['text'])
+        prose = body.get('translationSource', body['text'])
+        match = re.fullmatch(r'((?:[IVX]+[.]\s+INTRODUCTION|[A-Z][.]\s+[A-Z][\w -]{2,55}))\s+([A-Z])', heading)
+        if match and re.match(r'[A-Z]{1,8}\s+[a-z]', prose):
+            for row, text in ((title, match[1]), (body, match[2]+prose)):
+                row.update(translationSource=text,translationSourceHash=hashlib.sha256(text.encode()).hexdigest())
+    for row in rows:
+        if not row.get('manual') and re.search(r'^(?:\d+\s+)?IEEE(?:/ACM)? [A-Z ,&-]+(?:VOL\. )\d|^Authorized licensed use limited to:', row['text']):
+            row.update(translatable=False, translationKind='header')
+    mark_references(rows, state(doc_id).get('includeReferences', False))
+    for row in rows:
+        if not row.get('isReference'):
+            row.pop('isReference',None)
+    return d
 
 
 def read_manual(doc_id):
@@ -389,7 +409,7 @@ def manual_layout_page(doc_id,number):
             manual['pages'].pop(str(number),None)
         manual['revision']=uuid.uuid4().hex
         write_json(folder(doc_id)/'manual-layout.json',manual)
-        d.pop('translationParagraphs',None);apply_document(d,manual)
+        d=read_doc(doc_id)
         return jsonify(layout=apply_layout(automatic,manual),translationParagraphs=d.get('translationParagraphs',d['paragraphs']),
                        manualPages=d['manualPages'],manualRevision=d['manualRevision'])
 
@@ -416,6 +436,10 @@ def update_state(doc_id):
     body = request.get_json()
     with LOCK:
         s = state(doc_id)
+        if 'includeReferences' in body:
+            s['includeReferences'] = body['includeReferences'] is True
+        if 'anchor' in body:
+            s['anchor'] = recovery._anchor(body['anchor'], read_doc(doc_id))
         if 'messages' in body:
             messages = body['messages']
             if not isinstance(messages, list) or len(messages) > 1000:
@@ -711,10 +735,15 @@ def complete(body, messages):
         with requests.post(url, headers=headers, json={'model':model, 'messages':messages, 'stream':False, **options}, timeout=(15,180), allow_redirects=False) as r:
             if not r.ok or r.is_redirect:
                 raise ValueError(upstream_error(r, bool(options)))
-            text = r.json()['choices'][0]['message']['content']
+            choice = r.json()['choices'][0]
+            if choice.get('finish_reason') in ('length','content_filter'):
+                raise ValueError('译文被截断，已保留原结果。')
+            text = choice['message']['content']
             if not isinstance(text,str) or not text.strip():
                 raise ValueError('API 没有返回文字。')
             return text
+    except requests.Timeout:
+        raise ValueError('API 请求超时。') from None
     except requests.RequestException:
         raise ValueError('API 连接失败或超时，请检查地址、网络和代理。') from None
     except (KeyError, IndexError):
@@ -723,8 +752,14 @@ def complete(body, messages):
 
 @app.post('/api/test')
 def test_api():
-    text = complete(request.get_json(), [{'role':'user','content':'Reply with OK.'}])
+    body = request.get_json()
+    text = complete(body, local_model.prompt('Latency fell by 12%.') if local_model.local(body) else [{'role':'user','content':'Reply with OK.'}])
     return jsonify(message=text[:200])
+
+
+import local_model
+from concurrent.futures import Future
+inflight = {}
 
 
 @app.post('/api/documents/<doc_id>/translate')
@@ -742,10 +777,44 @@ def translate(doc_id):
         cache_key = lang+':'+pid
         source = paragraph.get('translationSource',paragraph['text'])
         source_hash = paragraph['translationSourceHash']
+        if local_model.local(body) and not paragraph.get('manual') and local_model.chinese(source):
+            return jsonify(skipped=True,reason='alreadyChinese')
         cached_source = s.get('translationSources',{}).get(cache_key)
         valid_cache = cached_source == source_hash or (cached_source is None and source == paragraph['text'])
         if valid_cache and s['translations'].get(cache_key) and not body.get('force'):
             return jsonify(text=s['translations'][cache_key], cached=True, sourceHash=source_hash)
+        key = (doc_id,lang,pid,source_hash)
+        version = (d.get('manualRevision'),s['translations'].get(cache_key),s.get('translationSources',{}).get(cache_key))
+        task = inflight.get(key)
+        owner = task is None
+        if owner:
+            task = inflight[key] = Future()
+    if not owner:
+        return jsonify(task.result())
+    try:
+        text = translate_text(body,lang,source,paragraph)
+        with LOCK:
+            latest = read_doc(doc_id)
+            current = next((p for p in latest.get('translationParagraphs',latest['paragraphs']) if p['id']==pid),None)
+            s = state(doc_id)
+            if (not current or not current.get('translatable',True) or current['translationSourceHash'] != source_hash
+                    or version != (latest.get('manualRevision'),s['translations'].get(cache_key),s.get('translationSources',{}).get(cache_key))):
+                raise ValueError('段落或译文已更新，请刷新。')
+            s['translations'][cache_key] = text
+            s.setdefault('translationSources',{})[cache_key] = source_hash
+            s.setdefault('translationModels',{})[cache_key] = str(body.get('config',{}).get('model',''))[:200]
+            write_json(folder(doc_id) / 'state.json', s)
+        task.set_result(dict(text=text,cached=False,sourceHash=source_hash))
+    except Exception as exc:
+        task.set_exception(exc)
+        raise
+    finally:
+        with LOCK:
+            inflight.pop(key,None)
+    return jsonify(task.result())
+
+
+def translate_text(body,lang,source,paragraph):
     from inline_math import translation_math_source
     source = translation_math_source(source, paragraph.get('inlineMath', []))
     from structured_text import protect_formulas,restore_formulas
@@ -755,13 +824,14 @@ def translate(doc_id):
         {'role':'user','content':source}]
     if formulas:
         messages[0]['content']+=' Keep every AI4PDF_MATH_ placeholder exactly once and unchanged in its original logical position. These are protected inline formulas, not prose to translate. Do not wrap placeholders in math or code delimiters.'
-    text=complete(body,messages)
-    text=restore_formulas(text,formulas)
-    with LOCK:
-        s = state(doc_id); s['translations'][cache_key] = text
-        s.setdefault('translationSources',{})[cache_key] = source_hash
-        write_json(folder(doc_id) / 'state.json', s)
-    return jsonify(text=text, cached=False, sourceHash=source_hash)
+    if not source.strip():
+        raise ValueError('此页无可提取正文')
+    parts = []
+    for chunk in local_model.chunks(source) if len(source)>2400 else [source]:
+        messages[-1]['content'] = chunk
+        result = complete(body,local_model.prompt(chunk) if local_model.local(body) else messages)
+        parts.append(restore_formulas(result,{k:v for k,v in formulas.items() if k in re.findall(r'AI4PDF_MATH_[a-f0-9]{12}_\d+',chunk)}))
+    return ''.join(parts) if local_model.local(body) else ' '.join(parts)
 
 
 def context_for(doc, question, selection, budget=55000):
@@ -857,6 +927,8 @@ def chat(doc_id):
     return Response(stream_with_context(events()), mimetype='text/event-stream', headers={'X-Accel-Buffering':'no'})
 
 
+import recovery
+recovery.register(sys.modules[__name__])
 library = register_library(sys.modules[__name__])
 from updates import register as register_updates
 updater = register_updates(sys.modules[__name__])
