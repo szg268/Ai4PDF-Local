@@ -174,14 +174,15 @@ def margins_pdf(rotation=0):
 
 
 @pytest.mark.parametrize('rotation',[0,90])
-def test_running_headers_footers_preserve_title_body_and_cache(client,rotation):
+def test_skip_title_running_headers_footers_preserve_body_and_cache(client,rotation):
     d=client.post('/api/documents',data={'file':(io.BytesIO(margins_pdf(rotation)),'margins.pdf')}).json
     headers=[p for p in d['paragraphs'] if p['translationKind']=='header']
     footers=[p for p in d['paragraphs'] if p['translationKind']=='footer']
     assert {p['page'] for p in headers}==set(range(2,7))
     assert {p['page'] for p in footers}==set(range(1,7))
     assert all(not p['translatable'] for p in headers+footers)
-    assert next(p for p in d['paragraphs'] if p['page']==1 and p['text']=='Short Paper Title')['translatable']
+    title=next(p for p in d['paragraphs'] if p['page']==1 and p['text']=='Short Paper Title')
+    assert not title['translatable'] and title['translationKind']=='metadata'
     for p in d['paragraphs']:
         if any(s in p['text'] for s in ['Body paragraph','Repeated section heading','A unique footnote']):
             assert p['translatable'] and p['translationSource']==p['text'],p

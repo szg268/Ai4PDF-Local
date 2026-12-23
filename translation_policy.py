@@ -13,7 +13,7 @@ from table_regions import TABLE_CAPTION, captioned_tables
 from figure_regions import CAPTION, figure_regions
 from inline_math import inline_math
 
-VERSION = 12
+VERSION = 14
 MATH_FONT = re.compile(r'(?:CMMI|CMSY|CMEX|MSAM|MSBM|MATH|SYMBOL|MTEX|STIX.*(?:SY|EX))', re.I)
 EQUATION_NUMBER = re.compile(r'^\s*[（(]\s*\d{1,3}[a-z]?\s*[）)]\s*[,.;]?\s*$', re.I)
 

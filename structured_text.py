@@ -4,6 +4,7 @@ This is a derived reading/translation view. It never rewrites document.json or
 state.json, and never assigns an old translation to a changed paragraph.
 """
 from collections import Counter, defaultdict
+from base64 import b64encode
 from hashlib import sha256
 import re
 import secrets
@@ -72,9 +73,12 @@ def rect(items):
     return r
 
 
-def raw_lines(page):
+def raw_lines(page, preserve_images=False):
     result=[];glyphs=extension_glyphs(page)
-    for block in page.get_text('rawdict',flags=fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES)['blocks']:
+    flags=fitz.TEXTFLAGS_RAWDICT
+    if not preserve_images:
+        flags &= ~fitz.TEXT_PRESERVE_IMAGES
+    for block in page.get_text('rawdict',flags=flags)['blocks']:
         for line in block.get('lines',[]):
             line=dict(line,spans=[s|{'text':''.join(c['c'] for c in s['chars'])} for s in line['spans']])
             for span in line['spans']:
@@ -302,6 +306,61 @@ def row_text(row,bars,size):
     return ''.join(chunks).strip(),complex_math
 
 
+def inline_images(page, rows, size, gutter):
+    """Some journals embed variables as small bitmap glyphs between words."""
+    if page.rotation:
+        return {}
+    images = [fitz.Rect(i['bbox']) for i in page.get_image_info()
+              if i['width'] >= 4 and i['height'] >= 4]
+    small = [b for b in images if 0 < b.width <= size*9 and 0 < b.height <= size*1.8]
+    if not small:
+        return {}
+    # Only attach to a nearby prose baseline in the same column. No independent
+    # image rows, diagrams or display equations are sent to the translator.
+    prose = [(r,rect(r['lines'])) for r in rows
+             if re.search(r'[A-Za-z]{3}', ' '.join(map(plain,r['lines'])))]
+    for box in small:
+        center=(box.y0+box.y1)/2
+        choices=[(abs(center-(r['baseline']-.32*size)),r) for r,b in prose
+                 if column_of(box,gutter)==r['column']
+                 and b.x0-10*size < box.x0 and box.x1 < b.x1+10*size
+                 and r['baseline']-size < center < r['baseline']+.36*size]
+        if choices:
+            min(choices,key=lambda v:v[0])[1].setdefault('glyphs',[]).append(box)
+    clips={}
+    display=None
+    for r in rows:
+        if not r.get('glyphs'):
+            continue
+        letters=[fitz.Rect(c['bbox']) for line in r['lines'] for s in line['spans']
+                 for c in s['chars'] if c['c'].strip()]
+        groups=[]
+        for b in sorted(r['glyphs'],key=lambda b:b.x0):
+            if any(c.x0 < (b.x0+b.x1)/2 < c.x1 for c in letters):
+                continue
+            if (groups and b.x0-groups[-1].x1 < size*.72 and
+                    not any(groups[-1].x1 < (c.x0+c.x1)/2 < b.x0 for c in letters)):
+                groups[-1] |= b
+            else:
+                groups.append(b)
+        for b in groups:
+            if b.width>size*10 or len(clips)>=256:
+                continue
+            if min(min(abs(c.x1-b.x0),abs(c.x0-b.x1)) for c in letters)>size:
+                continue
+            display=display or page.get_displaylist()
+            pix=display.get_pixmap(matrix=fitz.Matrix(5,5),clip=b,alpha=False)
+            if not pix.width or not pix.height:
+                continue
+            marker=f'⟦F{len(clips)+1}⟧'
+            clips[marker]={'png':b64encode(pix.tobytes('png')).decode('ascii'),
+                           'height':round(b.height/size,3)}
+            r['extra_chars'].append(({'font':'Bitmap','size':size,'text':marker},
+                                     {'c':marker,'bbox':list(b),'origin':(b.x0,r['baseline'])}))
+            r['has_images']=True
+    return clips
+
+
 def structured_paragraphs(pdf,paragraphs,fresh,analyses):
     by_page=defaultdict(list);locations=defaultdict(list)
     for p in fresh:locations[(p['page'],p['text'])].append(p)
@@ -314,13 +373,15 @@ def structured_paragraphs(pdf,paragraphs,fresh,analyses):
             if found:
                 for line in found.pop(0).get('_lines',[]):owners[key(line)].add(p['id'])
         kinds=analyses[number-1][1]
-        lines=[l for l in raw_lines(page) if kinds.get(key(l),'text') in ('text','page-marker') and owners[key(l)]]
+        # Match the line boundaries of extract(), including splits at bitmap variables.
+        lines=[l for l in raw_lines(page, preserve_images=True) if kinds.get(key(l),'text') in ('text','page-marker') and owners[key(l)]]
         samples=[s['size'] for l in lines for s in l['spans'] if len(s['text'].strip())>25]
         if not samples:continue
         size=median(samples)
         gutter=infer_gutter([l['bbox'] for l in lines if len(plain(l))>40],page.cropbox.width,minimum=1)
         bars=math_bars(page)
         rows=visual_rows(lines,size,gutter,bars)
+        clips=inline_images(page,rows,size,gutter)
         parent={p['id']:p['id'] for p in own}
         def root(pid):
             while parent[pid]!=pid:pid=parent[pid]
@@ -330,9 +391,24 @@ def structured_paragraphs(pdf,paragraphs,fresh,analyses):
             row['ids']=ids
             # Display equations and short math labels do not become prose.
             words=re.findall(r'[A-Za-z]{3,}',' '.join(plain(l) for l in row['lines']))
-            if len(words)>=4 and not any(len(owners[key(l)])>1 for l in row['lines']):
+            if (len(words)>=4 or row.get('has_images')) and not any(len(owners[key(l)])>1 for l in row['lines']):
                 first=next(iter(ids))
                 for pid in ids:parent[root(pid)]=root(first)
+        if clips:
+            # A variable can start the next line, or end a line just before its
+            # definition. Keep the two halves together in the same column.
+            ordered=sorted(rows,key=lambda r:(r['column'],r['baseline']))
+            for a,b in zip(ordered,ordered[1:]):
+                if (a['column']!=b['column'] or not a['ids'] or not b['ids']
+                        or not (a.get('has_images') or b.get('has_images'))
+                        or not size*.75<b['baseline']-a['baseline']<size*1.65):
+                    continue
+                before=row_text(a,bars,size)[0]
+                after=row_text(b,bars,size)[0]
+                if (re.search(r'(?:\bis|\bare|\bLet|⟧)$',before)
+                        and re.match(r'^(?:⟦|[a-z])',after)
+                        and abs(rect(a['lines']).x0-rect(b['lines']).x0)<size*4):
+                    parent[root(next(iter(b['ids'])))]=root(next(iter(a['ids'])))
         groups=defaultdict(list)
         for p in own:groups[root(p['id'])].append(p)
         for members in groups.values():
@@ -352,7 +428,7 @@ def structured_paragraphs(pdf,paragraphs,fresh,analyses):
                 entries.append({'text':text,'row':row,'heading':heading,'continuation':continuation})
             has_heading=any(e['heading'] for e in entries) and (any(not e['heading'] for e in entries) or sum(e['heading'] and not e['continuation'] for e in entries)>1)
             prose=' '.join(p['translationSource'] for p in members)
-            if not (has_heading or len(re.findall(r'[A-Za-z]{3,}',prose))>=4 and (len(members)>1 or has_complex)):continue
+            if not (has_heading or any(r.get('has_images') for r in own_rows) or len(re.findall(r'[A-Za-z]{3,}',prose))>=4 and (len(members)>1 or has_complex)):continue
             if any(re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]',e['text']) for e in entries):continue
             # Each old line must be accounted for, except lines already excluded
             # by the formula/figure/header policy. Never silently drop prose.
@@ -386,6 +462,8 @@ def structured_paragraphs(pdf,paragraphs,fresh,analyses):
                                'bbox':bbox,'translatable':True,'translationKind':'text','translationSource':source,
                                'translationSourceHash':sha256(source.encode()).hexdigest(),'inlineMath':[],
                                'structured':True,'sourceParagraphIds':sorted(ids),'headingLevel':level,'_lines':logical_lines})
+                if '⟦F' in source:
+                    output[-1]['inlineClips']={k:v for k,v in clips.items() if k in source}
             replacements[members[0]['id']]=output;removed|=ids-{members[0]['id']}
     return [q for p in paragraphs if p['id'] not in removed for q in replacements.get(p['id'],[p])]
 

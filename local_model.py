@@ -20,6 +20,54 @@ def prompt(text):
     return [{'role': 'user', 'content': TEMPLATE + text}]
 
 
+INLINE = re.compile(r'⟦F\d+⟧|\\\([\s\S]*?\\\)|(?<![\\$])\$(?![\s$])[^$\n]+?(?<!\s)\$(?!\$)')
+
+
+def copy_inline(source, translate, retries=2):
+    """Send only prose and short references. The PDF owns the math."""
+    prefix = 'M'
+    while '[' + prefix in source:
+        prefix += 'M'
+    originals = []
+
+    def marker(match):
+        originals.append(match[0])
+        return f'[{prefix}{len(originals)}]'
+
+    # Keep adjacent glyphs together; comma-separated definitions stay distinct.
+    unit = re.compile('(?:'+INLINE.pattern+r')(?:[ \t]*(?:'+INLINE.pattern+'))*')
+    matches = list(unit.finditer(source))
+    masked = unit.sub(marker, source)
+    if not source.strip() or (originals and not re.search(r'[a-zA-Z]',unit.sub('',source))):
+        return source
+    if len(matches)>12:
+        # Long definition lists are prone to skipped markers. Break only
+        # between complete sentences, never inside a protected expression.
+        boundaries=[m.end() for m in re.finditer(r'[.!?]\s+(?=[A-Z])',source)
+                    if matches[3].end()<=m.end()<=matches[-4].start()
+                    and not any(x.start()<m.end()<x.end() for x in matches)]
+        if boundaries:
+            mid=matches[len(matches)//2].start()
+            split=min(boundaries,key=lambda pos:abs(pos-mid))
+            return copy_inline(source[:split],translate,retries)+copy_inline(source[split:],translate,retries)
+    result = translate(masked)
+    if not originals:
+        return result
+    token = re.compile(r'[\[［【]\s*' + prefix + r'\s*(\d+)\s*[\]］】]')
+    ids = [int(i) for i in token.findall(result)]
+    if sorted(ids) != list(range(1, len(originals)+1)):
+        # Discard invalid output. Split around the lost variable so it never
+        # enters inference, then validate the two smaller pieces independently.
+        if retries and len(originals)>1:
+            cut=next((m for i,m in enumerate(matches,1) if ids.count(i)!=1),None)
+            if cut:
+                left=copy_inline(source[:cut.start()],translate,retries-1)
+                right=copy_inline(source[cut.end():],translate,retries-1)
+                return left+cut[0]+right
+        raise ValueError('译文未完整保留行内公式，已保留原结果。')
+    return token.sub(lambda m: originals[int(m[1])-1], result)
+
+
 def chinese(text):
     count = len(re.findall(r'[\u4e00-\u9fff]', text))
     return count > 0 and count * 3 > len(re.findall('[a-zA-Z]', text))

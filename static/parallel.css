@@ -1,4 +1,5 @@
 .assistant-off .assistant,.assistant-off #resizer{display:none}
+.inline-glyph{display:inline-block;vertical-align:middle;width:auto;margin:0 .08em;mix-blend-mode:multiply}
 .reader.parallel{display:grid;grid-template-columns:minmax(0,var(--split,55%)) 8px minmax(0,1fr);grid-template-rows:54px minmax(0,1fr) 30px}
 .parallel .reader-toolbar,.parallel .reader-footer{grid-column:1/-1;height:auto;overflow-x:auto;white-space:nowrap}
 .parallel .reader-toolbar{grid-row:1}

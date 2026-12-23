@@ -8,6 +8,69 @@ import local_model
 from test_app import client, upload
 
 
+def test_force_retry_after_lost_response(client, monkeypatch):
+    d = upload(client)
+    p = next(p for p in d['paragraphs'] if p['translatable'])
+    calls = []
+    def model(*args):
+        calls.append(1)
+        return '译文'
+    monkeypatch.setattr(app, 'complete', model)
+    def send(request_id):
+        return client.post('/api/documents/'+d['id']+'/translate',
+                           json={'paragraphId':p['id'],'force':True},
+                           headers={'X-Translation-Request':request_id}).json
+    assert not send('a'*36)['cached']
+    assert send('a'*36)['cached']
+    assert not send('b'*36)['cached']
+    assert len(calls) == 2
+
+
+def test_local_web_math_keeps_definitions(monkeypatch):
+    body={'config':{'model':local_model.MODEL,'baseUrl':'http://127.0.0.1:11434/v1'}}
+    def translate(body,messages):
+        source=messages[0]['content'].split('\n\n',1)[1]
+        assert source=='Let [M1] denote [M2] and [M3] be the size [12].'
+        return '设[M1]表示[M2]，大小为[M3] [12]。'
+    monkeypatch.setattr(app,'complete',translate)
+    paragraph={'inlineMath':[{'plain':'xi','tex':'x_{i}'}]}
+    text=app.translate_text(body,'简体中文',r'Let xi denote \(a+b\) and $N$ be the size [12].',paragraph)
+    assert text==r'设\(x_{i}\)表示\(a+b\)，大小为$N$ [12]。'
+
+
+@pytest.mark.parametrize('bad',['遗漏','重复[M1][M1]','多余[M1][M2]'])
+def test_bad_math_rejected(bad):
+    with pytest.raises(ValueError):
+        local_model.copy_inline(r'Value \(x_i\)',lambda _:bad)
+
+
+def test_missing_bitmap_definition_is_retranslated_in_pieces():
+    calls=[]
+    def model(text):
+        calls.append(text)
+        return '无效[M1]' if len(calls)==1 else text
+    source='Let ⟦F1⟧ denote ⟦F2⟧, ⟦F3⟧ otherwise.'
+    assert local_model.copy_inline(source,model)==source
+    assert len(calls)==3 and all('⟦' not in s for s in calls)
+
+
+def test_bitmap_variable_is_preserved_but_standalone_image_is_not():
+    import pymupdf as fitz
+    from structured_text import inline_images,raw_lines,visual_rows,row_text
+    pdf=fitz.open()
+    page=pdf.new_page()
+    page.insert_text((40,80),'Let',fontsize=10)
+    page.insert_text((70,80),'be the total number of users.',fontsize=10)
+    pix=fitz.Pixmap(fitz.csRGB,fitz.IRect(0,0,40,40),False)
+    pix.clear_with(0)
+    for y in (72,160):
+        page.insert_image(fitz.Rect(58,y,66,y+8),stream=pix.tobytes())
+    rows=visual_rows(raw_lines(page,True),10,None)
+    clips=inline_images(page,rows,10,None)
+    assert len(clips)==1 and clips['⟦F1⟧']['png'].startswith('iVBOR')
+    assert '⟦F1⟧' in row_text(rows[0],[],10)[0]
+
+
 def test_duplicate_requests_keep_progress(client,monkeypatch):
     d=upload(client)
     p=next(p for p in d['paragraphs'] if p['translatable'])

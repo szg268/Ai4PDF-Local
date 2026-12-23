@@ -76,15 +76,34 @@ function toast(message, error=false) {
   clearTimeout(toastTimer); $('#toast').textContent = message; $('#toast').classList.toggle('error', error);
   $('#toast').hidden = false; toastTimer = setTimeout(() => $('#toast').hidden = true, error ? 6500 : 3500);
 }
+function connectionError(error) {
+  if (!(error instanceof TypeError) || !/failed to fetch|networkerror|load failed|network connection|error in input stream/i.test(error.message)) return error;
+  const failure=new Error('与本地阅读器的连接中断。请确认阅读器已启动，然后重试。');
+  failure.disconnected=true;
+  return failure;
+}
 async function api(url, options={}) {
   const opts = {...options};
   if (opts.body && !(opts.body instanceof FormData)) { opts.body = JSON.stringify(opts.body); opts.headers = {'Content-Type':'application/json', ...opts.headers}; }
-  const response = await fetch(url, opts);
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.error || `请求失败 (${response.status})`);
+  // Only replay reads and absolute progress updates. Translation retries
+  // belong to the queue, which also checks pause, navigation and book changes.
+  const replayable=!opts.method || opts.method==='GET' ||
+    (opts.method==='PATCH' && url.endsWith('/state') && Object.keys(options.body||{}).every(k=>['page','anchor'].includes(k)));
+  for(let attempt=0;;attempt++){
+    try {
+      const response = await fetch(url, opts);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || `请求失败 (${response.status})`);
+      }
+      return await response.json();
+    } catch(error) {
+      const failure=connectionError(error);
+      if(!failure.disconnected||!replayable||attempt>=2||opts.signal?.aborted)throw failure;
+      await new Promise(resolve=>setTimeout(resolve,attempt?1000:300));
+      opts.signal?.throwIfAborted();
+    }
   }
-  return response.json();
 }
 function requireDoc() { if (doc) return true; toast('请先打开一份 PDF。'); return false; }
 function requireConfig() {
@@ -528,7 +547,7 @@ function paragraphCard(p,original=true) {
   if(p.headingLevel)card.dataset.headingLevel=p.headingLevel;
   card.innerHTML=`<div class="paragraph-meta"><span>${original?'原文':'译文'}</span><button class="source-page">第 ${p.page} 页 ↗</button><button type="button" class="translation-toggle" aria-controls="translation-${p.id}" aria-expanded="true">折叠</button><button class="retry">翻译此段</button></div><div class="original-text"></div><div id="translation-${p.id}" class="translated-text pending">待翻译</div>`;
   card.querySelector('.original-text').textContent=p.translationSource || p.text;
-  if(p.structured)renderTranslationMath(card.querySelector('.original-text'),p.translationSource||p.text);
+  if(p.structured)renderTranslationMath(card.querySelector('.original-text'),p.translationSource||p.text,[],p.inlineClips);
   references.decorate(card.querySelector('.original-text'));
   card.querySelector('.original-text').hidden=!original;
   card.querySelector('.source-page').onclick=()=>{const r=paragraphRect(p,doc);goDestination({page:p.page,x:r[0],y:r[1]});};
@@ -645,7 +664,7 @@ function updateParagraph(p,error='') {
   const text=translationValue(p),oldText=doc.state.translations[translationKey(p)];
   const repaired=p.structured&&p.sourceParagraphIds?.some(id=>doc.state.translations[translationKey({id})]);
   el.textContent=error || text || (repaired?'已修复段落与公式，请重新翻译此段。':oldText?'原段落混有非正文内容，请重新翻译正文。':p.manual?'手动调整段落 · 待翻译':'待翻译');
-  if(text&&!error)renderTranslationMath(el,text,p.inlineMath);
+  if(text&&!error)renderTranslationMath(el,text,p.inlineMath,p.inlineClips);
   el.classList.toggle('pending',!text&&!error);el.classList.toggle('failed',!!error);
   references.decorate(el);drawTranslationAnnotations(el);bilingualResizeObserver.observe(el);
   $(`#para-${p.id} .retry`).textContent=text?'重新翻译':'翻译此段';
@@ -785,7 +804,7 @@ async function sendChat(e) {
     };
     while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value || new Uint8Array(),{stream:!done});let index;while((index=buffer.indexOf('\n\n'))>=0){consume(buffer.slice(0,index));buffer=buffer.slice(index+2);}if(done)break;}
     if(!ended)throw new Error('连接中断，已保留收到的内容。');
-  }catch(error){const message=error.name==='AbortError'?'已停止生成。':error.message;const notice=document.createElement('div');notice.className='message-error';notice.textContent=message;node.append(notice);
+  }catch(error){const message=error.name==='AbortError'?'已停止生成。':connectionError(error).message;const notice=document.createElement('div');notice.className='message-error';notice.textContent=message;node.append(notice);
     if(!answer.content){const retry=document.createElement('button');retry.type='button';retry.className='text-button chat-retry';retry.textContent='重新编辑问题';const sourceId=doc.id;retry.onclick=()=>{if(chatBusy || doc?.id!==sourceId)return;retryDraft={documentId:sourceId,user};$('#question').value=question;setQuote(selected);chatImages.restore(attachments,sourceId);$('#question').focus();};node.append(retry);}
   }
   finally {
@@ -857,7 +876,7 @@ $('#model-connection-settings').onclick=openSettings;
 
 $('#import').onclick=$('#welcome-import').onclick=()=>$('#file-input').click();
 $('#file-input').onchange=e=>importFile(e.target.files[0]);
-$('#open-sample').onclick=async()=>{try{const r=await fetch('/static/sample.pdf');if(!r.ok)throw new Error('示例文件不可用');await importFile(new File([await r.blob()],'Ai4PDF — A Reading Companion.pdf',{type:'application/pdf'}));}catch(e){toast(e.message,true);}};
+$('#open-sample').onclick=async()=>{try{const r=await fetch('/static/sample.pdf');if(!r.ok)throw new Error('示例文件不可用');await importFile(new File([await r.blob()],'Ai4PDF — A Reading Companion.pdf',{type:'application/pdf'}));}catch(e){toast(connectionError(e).message,true);}};
 $('#pdf-tab').onclick=()=>switchMode('pdf');$('#translation-tab').onclick=()=>switchMode('translation');$('#translated-tab').onclick=()=>switchMode('translated');
 $('#reading-back').onclick=backToReading;
 $('#prev').onclick=()=>goPage(currentPage-1);$('#next').onclick=()=>goPage(currentPage+1);$('#page-number').onchange=e=>goPage(e.target.value);
@@ -897,7 +916,7 @@ $('#translation-from').oninput=$('#translation-to').oninput=changeTranslationRan
 $('#translation-full').onclick=()=>{if(!doc||translating)return;$('#translation-from').value=1;$('#translation-to').value=doc.pageCount;changeTranslationRange();};
 $('#translation-display').onchange=()=>{localStorage.setItem('paperdesk.display',$('#translation-display').value);translationLayout.error=false;renderParagraphs();};
 $('#retry-layout').onclick=()=>{translationLayout.error=false;renderParagraphs();};
-$('#export').onclick=async()=>{if(!requireDoc())return;$('#export').disabled=true;try{const r=await fetch(`/api/documents/${doc.id}/export`);if(!r.ok){const e=await r.json();throw new Error(e.error);}download(await r.blob(),doc.name.replace(/\.pdf$/i,'')+'-annotated.pdf');toast('已导出带原生批注的 PDF，原文件保持不变。');}catch(e){toast(e.message,true);}finally{$('#export').disabled=false;}};
+$('#export').onclick=async()=>{if(!requireDoc())return;$('#export').disabled=true;try{const r=await fetch(`/api/documents/${doc.id}/export`);if(!r.ok){const e=await r.json();throw new Error(e.error);}download(await r.blob(),doc.name.replace(/\.pdf$/i,'')+'-annotated.pdf');toast('已导出带原生批注的 PDF，原文件保持不变。');}catch(e){toast(connectionError(e).message,true);}finally{$('#export').disabled=false;}};
 let dragDepth=0;
 document.addEventListener('dragenter',e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();if([...e.dataTransfer.items].some(item=>item.type.startsWith('image/')))return;dragDepth++;$('#drop-overlay').hidden=false;}});
 document.addEventListener('dragleave',()=>{if(--dragDepth<=0){dragDepth=0;$('#drop-overlay').hidden=true;}});

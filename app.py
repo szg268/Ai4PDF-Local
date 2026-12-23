@@ -9,6 +9,7 @@ import math
 import os
 import re
 import threading
+import time
 import uuid
 import sys
 from datetime import datetime, timezone
@@ -49,7 +50,7 @@ def fail(message, code=400):
 
 @app.get('/api/health')
 def health():
-    return jsonify(application='Ai4PDF', version=VERSION, localReader=True, localVersion='1.1.8-local.1', instance=instance_id(CONFIG_ROOT))
+    return jsonify(application='Ai4PDF', version=VERSION, localReader=True, localVersion='1.1.8-local.4', instance=instance_id(CONFIG_ROOT))
 
 
 @app.before_request
@@ -162,9 +163,17 @@ def read_doc(doc_id):
             for row, text in ((title, match[1]), (body, match[2]+prose)):
                 row.update(translationSource=text,translationSourceHash=hashlib.sha256(text.encode()).hexdigest())
     for row in rows:
+        if not row.get('manual') and row.get('translatable') and (re.fullmatch(
+                r'\s*(?:\\\((?:(?!\\\)).)+\\\)|\\\[(?:(?!\\\]).)+\\\]|\$\$[^$]+\$\$|\$[^$]+\$)\s*(?:\(\d+[a-z]?\))?\s*',
+                row.get('translationSource',''), re.S) or re.fullmatch(
+                    r'(?:subject to|for all|s\.t\.)[\s,:]*(?:for all[\s,:]*)?(?:⟦F\d+⟧[\s,:.]*)*',
+                    row.get('translationSource',''), re.I)):
+            row.update(translatable=False,translationKind='formula')
         if not row.get('manual') and re.search(r'^(?:\d+\s+)?IEEE(?:/ACM)? [A-Z ,&-]+(?:VOL\. )\d|^Authorized licensed use limited to:', row['text']):
             row.update(translatable=False, translationKind='header')
+    from metadata_filter import mark_metadata
     mark_references(rows, state(doc_id).get('includeReferences', False))
+    mark_metadata(rows, d['pages'])
     for row in rows:
         if not row.get('isReference'):
             row.pop('isReference',None)
@@ -731,17 +740,34 @@ def upstream_error(response, reasoning=False):
 def complete(body, messages):
     url, model, headers = api_config(body)
     options = reasoning_options(body)
+    local = local_model.local(body)
+    payload = {'model':model, 'messages':messages, 'stream':False, **options}
     try:
-        with requests.post(url, headers=headers, json={'model':model, 'messages':messages, 'stream':False, **options}, timeout=(15,180), allow_redirects=False) as r:
-            if not r.ok or r.is_redirect:
-                raise ValueError(upstream_error(r, bool(options)))
-            choice = r.json()['choices'][0]
-            if choice.get('finish_reason') in ('length','content_filter'):
-                raise ValueError('译文被截断，已保留原结果。')
-            text = choice['message']['content']
-            if not isinstance(text,str) or not text.strip():
-                raise ValueError('API 没有返回文字。')
-            return text
+        for attempt in range(2):
+            with requests.post(url, headers=headers, json=payload, timeout=(15,180), allow_redirects=False) as r:
+                if r.ok and not r.is_redirect:
+                    choice = r.json()['choices'][0]
+                    if choice.get('finish_reason') in ('length','content_filter'):
+                        raise ValueError('译文被截断，已保留原结果。')
+                    text = choice['message']['content']
+                    if not isinstance(text,str) or not text.strip():
+                        raise ValueError('API 没有返回文字。')
+                    return text
+                if not local or r.status_code not in (500,502,503,504):
+                    raise ValueError(upstream_error(r, bool(options)))
+                # Ollama also uses HTTP 500 for a single runaway generation.
+                # Never forward the response body or the source to logs/UI.
+                repeated = r.status_code==500 and 'token repeat limit reached' in r.text.lower()
+                app.logger.warning('Local translation HTTP %d repeat=%s attempt=%d',
+                                   r.status_code,repeated,attempt+1)
+                if attempt:
+                    if repeated:
+                        raise ValueError('本段重复生成，重试后仍未完成。请检查分段或稍后重译。')
+                    raise ValueError(upstream_error(r))
+            if repeated:
+                payload = dict(payload, temperature=0.25, frequency_penalty=0.4)
+            else:
+                time.sleep(1)
     except requests.Timeout:
         raise ValueError('API 请求超时。') from None
     except requests.RequestException:
@@ -767,6 +793,9 @@ def translate(doc_id):
     body = request.get_json()
     lang = str(body.get('language','简体中文'))[:50]
     pid = str(body.get('paragraphId',''))
+    request_id = request.headers.get('X-Translation-Request','') if body.get('force') else ''
+    if not re.fullmatch(r'[0-9a-fA-F-]{36}', request_id):
+        request_id = ''
     with LOCK:
         d, s = read_doc(doc_id), state(doc_id)
         paragraph = next((p for p in d.get('translationParagraphs',d['paragraphs']) if p['id'] == pid), None)
@@ -781,7 +810,8 @@ def translate(doc_id):
             return jsonify(skipped=True,reason='alreadyChinese')
         cached_source = s.get('translationSources',{}).get(cache_key)
         valid_cache = cached_source == source_hash or (cached_source is None and source == paragraph['text'])
-        if valid_cache and s['translations'].get(cache_key) and not body.get('force'):
+        replay = request_id and request_id == s.get('translationRequestIds',{}).get(cache_key)
+        if valid_cache and s['translations'].get(cache_key) and (not body.get('force') or replay):
             return jsonify(text=s['translations'][cache_key], cached=True, sourceHash=source_hash)
         key = (doc_id,lang,pid,source_hash)
         version = (d.get('manualRevision'),s['translations'].get(cache_key),s.get('translationSources',{}).get(cache_key))
@@ -801,6 +831,10 @@ def translate(doc_id):
                     or version != (latest.get('manualRevision'),s['translations'].get(cache_key),s.get('translationSources',{}).get(cache_key))):
                 raise ValueError('段落或译文已更新，请刷新。')
             s['translations'][cache_key] = text
+            if request_id:
+                s.setdefault('translationRequestIds',{})[cache_key] = request_id
+            else:
+                s.get('translationRequestIds',{}).pop(cache_key,None)
             s.setdefault('translationSources',{})[cache_key] = source_hash
             s.setdefault('translationModels',{})[cache_key] = str(body.get('config',{}).get('model',''))[:200]
             write_json(folder(doc_id) / 'state.json', s)
@@ -817,6 +851,13 @@ def translate(doc_id):
 def translate_text(body,lang,source,paragraph):
     from inline_math import translation_math_source
     source = translation_math_source(source, paragraph.get('inlineMath', []))
+    if local_model.local(body):
+        if not source.strip():
+            raise ValueError('此页无可提取正文')
+        def translate_prose(text):
+            return ''.join(complete(body,local_model.prompt(chunk))
+                           for chunk in local_model.chunks(text))
+        return local_model.copy_inline(source,translate_prose)
     from structured_text import protect_formulas,restore_formulas
     source,formulas=protect_formulas(source) if paragraph.get('structured') else (source,{})
     messages = [
@@ -829,9 +870,9 @@ def translate_text(body,lang,source,paragraph):
     parts = []
     for chunk in local_model.chunks(source) if len(source)>2400 else [source]:
         messages[-1]['content'] = chunk
-        result = complete(body,local_model.prompt(chunk) if local_model.local(body) else messages)
+        result = complete(body,messages)
         parts.append(restore_formulas(result,{k:v for k,v in formulas.items() if k in re.findall(r'AI4PDF_MATH_[a-f0-9]{12}_\d+',chunk)}))
-    return ''.join(parts) if local_model.local(body) else ' '.join(parts)
+    return ' '.join(parts)
 
 
 def context_for(doc, question, selection, budget=55000):

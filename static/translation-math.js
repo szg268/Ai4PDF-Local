@@ -55,10 +55,22 @@ export function formatTranslationMath(text,formulas=[]) {
   }).join('');
 }
 
-export function renderTranslationMath(element,text,formulas=[]) {
+export function renderTranslationMath(element,text,formulas=[],clips={}) {
   element.replaceChildren();
   for(const token of tokens(formatTranslationMath(text,formulas))){
-    if(token.text===undefined){element.append(document.createTextNode(token.raw));continue;}
+    if(token.text===undefined){
+      for(const part of token.raw.split(/(⟦F\d+⟧)/)){
+        if(!part)continue;
+        const clip=clips?.[part];
+        if(!clip?.png){element.append(document.createTextNode(part));continue;}
+        const img=document.createElement('img');
+        img.className='inline-glyph';img.alt=part;
+        img.src='data:image/png;base64,'+clip.png;
+        img.style.height=clip.height+'em';
+        element.append(img);
+      }
+      continue;
+    }
     const node=document.createElement('span');node.className=token.display?'translation-math display':'translation-math';
     try {
       katex.render(token.text,node,{displayMode:token.display,throwOnError:true,trust:false,strict:'ignore',maxExpand:1000,maxSize:20});

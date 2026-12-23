@@ -16,7 +16,7 @@ export function parallelReader(ctx) {
  <section id="side" hidden><div id="side-tools">
  <select id="scope"><option value="auto">边读边翻</option><option value="selected">只翻选段</option><option value="page">翻当前页</option><option value="range">指定页范围</option><option value="all">全文</option></select>
  <span id="limits" hidden><input id="lo" type="number" min="1" value="1"> – <input id="hi" type="number" min="1" value="1"></span>
- <select id="ahead"><option value="0">不预取</option><option value="1">预取 1 页</option><option value="2">预取 2 页</option></select>
+ <select id="ahead" title="翻完一批自动继续，直到文末"><option value="0">不预取</option><option value="1">连续预取 1 页</option><option value="2">连续预取 2 页</option></select>
  <button id="execute">翻译</button><button id="hold">暂停</button>
  <label><input type="checkbox" id="linked"> 联动</label><label><input type="checkbox" id="refs"> 参考文献</label>
  <select id="transfer"><option value="">导出 / 恢复</option><option>中文 TXT</option><option>Markdown</option><option>备份 JSON</option><option>导入 JSON</option></select>
@@ -24,6 +24,7 @@ export function parallelReader(ctx) {
  const right=$('#side-text'), bar=$('#split-bar'), scope=$('#scope'), ahead=$('#ahead'), linked=$('#linked')
  let queue=[],running=null,paused=false,generation=0,timer,errors=new Map(),cards=new Map(),selected=null,targets=[],label='',anchor=null
  const page=()=>ctx.page
+ let nextBatch=null,windowId=0
  function status(){
   if(!doc())return
   $('#hold').textContent=paused?'继续 / 重试':'暂停'
@@ -37,26 +38,45 @@ export function parallelReader(ctx) {
  }
  const valuePresent=p=>!!value(p)
  function reset(){
+  nextBatch=null
   generation++;clearTimeout(timer);clearTimeout(scrollTimer);queue=[];targets=[];errors.clear();running?.abort();running=null;paused=false;selected=anchor=null;label='';picked=[];cards.clear();source='left';guard=0
  }
- function add(list,priority,force=false){
+ function add(list,priority,force=false,start=true){
   for(const p of list){
    if(!p||p.translatable===false||(!force&&value(p))||running?.pid===p.id)continue
    const existing=queue.find(j=>j.p.id===p.id)
    if(existing){existing.priority=Math.min(priority,existing.priority);existing.force||=force;if(priority===0||priority===3)existing.explicit=true}
    else queue.push({p,priority,force,explicit:priority===0||priority===3})
   }
-  queue.sort((a,b)=>a.priority-b.priority);status();pump()
+  queue.sort((a,b)=>a.priority-b.priority)
+  if(start){status();pump()}
  }
  async function pump(){
-  if(paused||running||!queue.length)return status()
+  if(paused||running)return status()
+  if(!queue.length&&nextBatch)nextBatch()
+  if(!queue.length)return status()
   const job=queue.shift(),{p,force}=job,token=generation,book=doc(),language=lang.value
   const control=running=new AbortController();control.pid=p.id
   status()
   try{
-   const send=()=>api('/api/documents/'+book.id+'/translate',{method:'POST',signal:control.signal,body:{paragraphId:p.id,language,config:config(),force}})
+   const windowAtStart=windowId
+   const body={paragraphId:p.id,language,config:config(),force}
+   if(force)job.requestId??=crypto.randomUUID()
+   const headers=force?{'X-Translation-Request':job.requestId}:{}
+   const send=()=>api('/api/documents/'+book.id+'/translate',{method:'POST',headers,signal:control.signal,body})
    let data
-   try{data=await send()}catch(e){if(!/超时/.test(e.message)||paused||token!==generation)throw e;data=await send()}
+   for(let attempt=0;;attempt++){
+    try{data=await send();break}
+    catch(e){
+     if(token!==generation)return
+     if(!e.disconnected&&!/超时/.test(e.message))throw e
+     if(!job.explicit&&windowAtStart!==windowId)return
+     if(attempt>=(e.disconnected?2:1))throw e
+     await new Promise(resolve=>setTimeout(resolve,attempt?1200:350))
+     if(token!==generation||(!job.explicit&&windowAtStart!==windowId))return
+     if(paused){queue.unshift(job);return}
+    }
+   }
    if(token!==generation||book!==doc()||language!==lang.value||data.skipped||data.sourceHash!==p.translationSourceHash)return
    const key=language+':'+p.id
    book.state.translations[key]=data.text;(book.state.translationSources??={})[key]=data.sourceHash
@@ -64,23 +84,46 @@ export function parallelReader(ctx) {
   }catch(e){
    if(token!==generation)return
    errors.set(p.id,e.message);paint(p)
-   if(!active())toast(e.message,true)
-   if(/连接失败|超时|Failed to fetch|API 返回|NetworkError/.test(e.message)){paused=true;queue.unshift(job);toast(e.message,true)}
+   if(e.disconnected||/连接失败|超时|API 返回/.test(e.message)){
+    paused=true;clearTimeout(timer);queue.unshift(job);toast(e.message,true)
+   }else if(!active())toast(e.message,true)
   }finally{if(token===generation){running=null;status();pump()}}
  }
  function auto(){
-  clearTimeout(timer);queue=queue.filter(j=>j.explicit)
+  windowId++
+  nextBatch=null
+  clearTimeout(timer)
+  for(const job of queue)if(!job.explicit)errors.delete(job.p.id)
+  queue=queue.filter(j=>j.explicit)
   if(!active()||scope.value!=='auto'||paused)return
   const c=config()
   if(!/^http:\/\/(127\.0\.0\.1|localhost):11434(?:\/v1)?\/?$/.test(c.baseUrl)||c.model!=='translategemma:12b'){
    paused=true;status();toast('自动翻译需要本机 Ollama 的 translategemma:12b。',true);return
   }
   timer=setTimeout(()=>{
-   const n=page(),end=Math.min(doc().pageCount,n+Number(ahead.value))
-   targets=usable().filter(p=>!ctx.existingChinese(p)&&p.page>=n&&p.page<=end)
-   label=n+'–'+end+' 页'
-   add(targets.filter(p=>p.page===n&&!errors.has(p.id)),1)
-   add(targets.filter(p=>p.page!==n&&!errors.has(p.id)),2)
+   const n=page(),step=Number(ahead.value),last=step?doc().pageCount:n
+   const pages=new Map()
+   for(const p of usable()){
+    if(p.page<n||p.page>last||ctx.existingChinese(p))continue
+    if(!pages.has(p.page))pages.set(p.page,[])
+    pages.get(p.page).push(p)
+   }
+   let cursor=n
+   nextBatch=()=>{
+    // Advance over cached and empty windows without moving the reading position.
+    while(cursor<=last){
+     const first=cursor,end=Math.min(last,first===n?n+step:first+step-1)
+     targets=[];label=first===end?first+' 页':first+'–'+end+' 页'
+     for(;cursor<=end;cursor++)targets.push(...(pages.get(cursor)||[]))
+     const pending=targets.filter(p=>!errors.has(p.id)&&!value(p)&&running?.pid!==p.id)
+     if(!pending.length)continue
+     add(pending.filter(p=>p.page===n),1,false,false)
+     add(pending.filter(p=>p.page!==n),2,false,false)
+     break
+    }
+    if(cursor>last)nextBatch=null
+   }
+   nextBatch();status();pump()
   },400)
  }
  function manual(list,force=false,batch=false,name='选段'){
@@ -95,9 +138,17 @@ export function parallelReader(ctx) {
  scope.onchange=()=>{set('scope',scope.value);limits();label='';targets=[];auto();status()}
  ahead.onchange=()=>{set('ahead',ahead.value);auto()}
  linked.onchange=()=>set('linked',linked.checked)
- $('#hold').onclick=()=>{paused=!paused;clearTimeout(timer);if(!paused){auto();pump()}status()}
+ function resume(){
+  paused=false
+  const retry=queue[0]
+  if(retry&&errors.has(retry.p.id))errors.delete(retry.p.id)
+  if(queue.length)pump()
+  else auto()
+  status()
+ }
+ $('#hold').onclick=()=>{if(paused)return resume();paused=true;clearTimeout(timer);status()}
  $('#execute').onclick=()=>{
-  if(scope.value==='auto'){paused=false;auto();return}
+  if(scope.value==='auto'){resume();return}
   if(scope.value==='selected')return manual(selection())
   let a=1,b=doc().pageCount
   if(scope.value==='page')a=b=page()
@@ -197,7 +248,7 @@ export function parallelReader(ctx) {
   const y=focus?.getBoundingClientRect().top
   const text=value(p),content=document.createElement(text?'div':'small')
   content.textContent=text||(p.translationSource||p.text).slice(0,180)
-  if(text)math(content,text,p.inlineMath)
+  if(text||p.inlineClips||p.structured)math(content,text||p.translationSource,p.inlineMath,p.inlineClips)
   el.replaceChildren(content)
   if(errors.has(p.id)){const err=document.createElement('strong');err.textContent=errors.get(p.id);el.append(err)}
   if(!ctx.existingChinese(p))el.append(button(text?'重译':'翻译此段',e=>{e.stopPropagation();manual([p],!!text)}))
@@ -240,7 +291,7 @@ export function parallelReader(ctx) {
   if(persist&&doc())set('view.'+doc().id,view)
   reader.classList.toggle('parallel',split);bar.hidden=$('#side').hidden=!split
   tab.classList.toggle('active',split)
-  if(!split){clearTimeout(timer);clearTimeout(scrollTimer);queue=queue.filter(j=>j.explicit);return}
+  if(!split){windowId++;nextBatch=null;clearTimeout(timer);clearTimeout(scrollTimer);queue=queue.filter(j=>j.explicit);return}
   $('#pdf-tab').classList.remove('active')
   reader.style.setProperty('--split',pref('split','55%'))
   scope.value=pref('scope','auto');ahead.value=pref('ahead','2');linked.checked=pref('linked','true')==='true'
