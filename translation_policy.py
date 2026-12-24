@@ -13,7 +13,7 @@ from table_regions import TABLE_CAPTION, captioned_tables
 from figure_regions import CAPTION, figure_regions
 from inline_math import inline_math
 
-VERSION = 14
+VERSION = 15
 MATH_FONT = re.compile(r'(?:CMMI|CMSY|CMEX|MSAM|MSBM|MATH|SYMBOL|MTEX|STIX.*(?:SY|EX))', re.I)
 EQUATION_NUMBER = re.compile(r'^\s*[（(]\s*\d{1,3}[a-z]?\s*[）)]\s*[,.;]?\s*$', re.I)
 
@@ -290,13 +290,27 @@ def page_policy(page):
     # Join superscripts, equation numbers, and isolated glyphs to their equation.
     # Use a small horizontal tolerance to avoid consuming the neighboring column.
     equations = union_regions([formula_boxes[line_key(line)] for line in lines if kinds[line_key(line)] == 'formula'], 35, 8, gutter)
-    for line in lines:
+    # A display operator can be separated from its operand by a full em.
+    # Attach it before its limits, regardless of PDF content stream order.
+    def display_operator(line):
+        return roman_math_operator(line) or bool(re.fullmatch(
+            r'(?:arg\s*)?(?:min|max)|lim|sup|inf', line_key(line)[1]))
+
+    candidates = [line for line in lines if kinds[line_key(line)] == 'text' and line_key(line) not in inline_keys]
+    for line in sorted(candidates, key=display_operator, reverse=True):
         key = line_key(line); text = key[1]; r = formula_boxes[key]
-        short_fragment = bool(re.fullmatch(r'[\d\W_]{1,12}|[A-Za-z]{1,4}|[ˆ¯ˇ˘˙¨˜ˉ]+|otherwise[,.;]?', text)) or roman_math_operator(line)
+        operator = display_operator(line)
+        short_fragment = operator or re.fullmatch(
+            r'[\d\W_]{1,12}|[A-Za-z]{1,4}|[ˆ¯ˇ˘˙¨˜ˉ]+|otherwise[,.;]?'
+            r'|[Α-Ωα-ω](?:\s*[A-Za-z0-9]{1,4})?|\([A-Za-zΑ-Ωα-ω]\)', text)
         equation_number = EQUATION_NUMBER.fullmatch(text) and any(same_column(r,eq) and near(r,eq,bounds.width*.4,5) for eq in equations)
-        inline = key in inline_keys or any(same_column(r,b) and inline_neighbor(line,prose)
-                     for prose in prose_lines if prose is not line for b in [fitz.Rect(prose['bbox'])])
-        if kinds[key] == 'text' and not inline and (equation_number or short_fragment and any(same_column(r,eq) and near(r,eq,8,5) for eq in equations)):
+        if not (short_fragment or equation_number):
+            continue
+        if any(same_column(r,fitz.Rect(prose['bbox'])) and inline_neighbor(line,prose)
+               for prose in prose_lines if prose is not line):
+            continue
+        if equation_number or any(same_column(r,eq) and (
+                near(r,eq,8,5) or operator and near(r,eq,1.6*body_size,0)) for eq in equations):
             kinds[key] = 'formula'; equations.append(r)
     equations = union_regions(equations,35,8,gutter)
     return lines, kinds, [{'kind':'figure','bbox':list(r)} for r in figures] + [{'kind':'formula','bbox':list(r)} for r in equations] + table_regions

@@ -123,8 +123,9 @@ function saveState(fields) {
 async function importFile(file) {
   if (!file || opening) return;
   if (chatBusy || translating) return toast('请先停止问答或暂停翻译，再切换文档。');
-  if (file.size > 100*1024*1024) return toast('PDF 最大支持 100 MB。',true);
-  opening=true; busyLoading(true);
+  if (file.size > 100*1024*1024) return toast('PDF 或 Word 文件最大支持 100 MB。',true);
+  opening=true;
+  busyLoading(true, /\.docx?$/i.test(file.name) ? '正在由本机 Microsoft Word 转换为 PDF…' : undefined);
   try { const form=new FormData(); form.append('file', file); const data=await api('/api/documents',{method:'POST',body:form}); await openDocument(data); }
   catch(e) { toast(e.message,true); } finally { opening=false; busyLoading(false); $('#file-input').value=''; }
 }
@@ -746,9 +747,10 @@ function exportTranslation() {
   for(const a of doc.state.annotations.filter(a=>a.source==='translation' && !activeIds.has(a.paragraphId) && a.language===$('#target-language').value)){
     text+=`### 第 ${a.page} 页 · 历史译文批注\n\n切分已调整，保留此前的选文和笔记。\n\n> ${a.text.replace(/\n/g,'\n> ')}\n\n${a.note||''}\n\n`;
   }
-  download(new Blob([text],{type:'text/markdown;charset=utf-8'}),doc.name.replace(/\.pdf$/i,'')+(only?'-translation.md':'-bilingual.md'));
+  download(new Blob([text],{type:'text/markdown;charset=utf-8'}),exportBaseName(doc.name)+(only?'-translation.md':'-bilingual.md'));
 }
 function download(blob,name) {const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}
+function exportBaseName(name) { return name.replace(/\.(?:pdf|docx?)$/i,''); }
 
 function renderMarkdown(el,text) {
   renderChatMarkdown(el,text);
@@ -916,7 +918,7 @@ $('#translation-from').oninput=$('#translation-to').oninput=changeTranslationRan
 $('#translation-full').onclick=()=>{if(!doc||translating)return;$('#translation-from').value=1;$('#translation-to').value=doc.pageCount;changeTranslationRange();};
 $('#translation-display').onchange=()=>{localStorage.setItem('paperdesk.display',$('#translation-display').value);translationLayout.error=false;renderParagraphs();};
 $('#retry-layout').onclick=()=>{translationLayout.error=false;renderParagraphs();};
-$('#export').onclick=async()=>{if(!requireDoc())return;$('#export').disabled=true;try{const r=await fetch(`/api/documents/${doc.id}/export`);if(!r.ok){const e=await r.json();throw new Error(e.error);}download(await r.blob(),doc.name.replace(/\.pdf$/i,'')+'-annotated.pdf');toast('已导出带原生批注的 PDF，原文件保持不变。');}catch(e){toast(connectionError(e).message,true);}finally{$('#export').disabled=false;}};
+$('#export').onclick=async()=>{if(!requireDoc())return;$('#export').disabled=true;try{const r=await fetch(`/api/documents/${doc.id}/export`);if(!r.ok){const e=await r.json();throw new Error(e.error);}download(await r.blob(),exportBaseName(doc.name)+'-annotated.pdf');toast('已导出带原生批注的 PDF，原文件保持不变。');}catch(e){toast(connectionError(e).message,true);}finally{$('#export').disabled=false;}};
 let dragDepth=0;
 document.addEventListener('dragenter',e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();if([...e.dataTransfer.items].some(item=>item.type.startsWith('image/')))return;dragDepth++;$('#drop-overlay').hidden=false;}});
 document.addEventListener('dragleave',()=>{if(--dragDepth<=0){dragDepth=0;$('#drop-overlay').hidden=true;}});

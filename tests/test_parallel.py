@@ -52,14 +52,37 @@ def test_parallel(browser,services,ahead):
  print('rapid navigation',jobs,p.locator('#leaf-7').inner_text())
  assert set(jobs)=={1,6,8}
  p.select_option('#scope','selected')
+ right=p.locator('#side-text');left=p.locator('#pdf-scroll')
+ right.evaluate('el=>el.scrollTop=100')
+ right_top=right.evaluate('el=>el.scrollTop')
+ assert right_top>0
+ left_top=left.evaluate('el=>el.scrollTop')
+ left.evaluate('el=>el.scrollTop+=document.querySelector(\'.page[data-page-number="3"]\').getBoundingClientRect().top-el.getBoundingClientRect().top')
+ p.wait_for_timeout(800)
+ assert left.evaluate('el=>el.scrollTop')!=left_top
+ assert p.locator('#page-number').input_value()=='3'
+ assert right.evaluate('el=>el.scrollTop')==right_top
+ left_top=left.evaluate('el=>el.scrollTop')
+ jump(6);p.wait_for_timeout(800)
+ assert p.locator('#page-number').input_value()=='6'
+ assert left.evaluate('el=>el.scrollTop')!=left_top
+ assert right.evaluate('el=>el.scrollTop')==right_top
  p.locator('#side article[data-pid^=p6-]').first.click(position={'x':5,'y':6})
  assert p.locator('.locate-flash').count()==1
  assert '此页无可提取正文' in p.locator('#leaf-7').inner_text()
+ right.evaluate('el=>el.scrollTop=0')
+ left_top=left.evaluate('el=>el.scrollTop')
  jump(5);p.wait_for_timeout(800)
+ assert p.locator('#page-number').input_value()=='5'
+ assert left.evaluate('el=>el.scrollTop')!=left_top
+ assert right.evaluate('el=>el.scrollTop')==0
  assert 5 not in jobs
  p.locator('.page[data-page-number="5"] .textLayer span').first.click()
  p.wait_for_timeout(200)
  assert p.locator('#side .chosen').get_attribute('data-pid').startswith('p5-')
+ p.wait_for_timeout(500)
+ assert right.evaluate('el=>el.scrollTop')>0
+ assert abs(p.locator('#side .chosen').evaluate("el=>el.getBoundingClientRect().top-document.querySelector('#side-text').getBoundingClientRect().top")-12)<3
  fail=True;p.click('#execute');p.wait_for_timeout(500)
  print('failure',jobs,p.locator('#side-status').inner_text())
  assert '已暂停' in p.locator('#side-status').inner_text()

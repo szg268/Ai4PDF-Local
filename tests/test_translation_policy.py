@@ -151,6 +151,48 @@ def test_display_bracket_keeps_formula_classification_with_inflated_font_metrics
         assert all(kinds[line_key(l)]=='text' for l in lines if 'objective' in line_key(l)[1])
 
 
+def test_display_min_attaches_limit_extracted_first(monkeypatch):
+    with fitz.open() as pdf:
+        page=pdf.new_page(width=600,height=800)
+        page.insert_text((45,180),'The following equation describes the objective.',fontsize=10)
+        page.insert_text((204,209),'P',fontsize=7)
+        page.insert_text((200,200),'min',fontsize=10)
+        equation_x=200+fitz.get_text_length('min',fontsize=10)+11.5
+        page.insert_text((equation_x,200),'x = y + z',fontsize=10)
+        page.insert_text((45,230),'Here we explain the resulting objective.',fontsize=10)
+        page.insert_text((75,400),'min',fontsize=10)
+
+        original=fitz.Page.get_text
+        def greek_limit(page,*args,**kwargs):
+            result=original(page,*args,**kwargs)
+            if args and args[0]=='dict':
+                for block in result['blocks']:
+                    for row in block.get('lines',[]):
+                        if ''.join(s['text'] for s in row['spans'])=='P':
+                            row['spans'][0]['text']='Π'
+            return result
+        monkeypatch.setattr(fitz.Page,'get_text',greek_limit)
+
+        lines,kinds,_=page_policy(page)
+        limit=next(l for l in lines if line_key(l)[1]=='Π')
+        operators=[l for l in lines if line_key(l)[1]=='min']
+        assert len(operators)==2
+        operator,isolated=sorted(operators,key=lambda l:l['bbox'][1])
+        equation=next(l for l in lines if line_key(l)[1]=='x = y + z')
+        assert lines.index(limit)<lines.index(operator)
+        assert limit['spans'][0]['origin'][1]>operator['spans'][0]['origin'][1]
+        assert operator['bbox'][0]<=limit['bbox'][0]<limit['bbox'][2]<=operator['bbox'][2]
+        assert equation['bbox'][0]-limit['bbox'][2]>8
+        assert operator['spans'][0]['size']==10 and operator['spans'][0]['font']=='Helvetica'
+        assert operator['spans'][0]['origin'][1]==equation['spans'][0]['origin'][1]
+        assert 11<=equation['bbox'][0]-operator['bbox'][2]<=12
+        assert formula_line(equation) and not formula_line(operator) and not formula_line(limit)
+        assert all(kinds[line_key(l)]=='formula' for l in (equation,operator,limit))
+        assert kinds[line_key(isolated)]=='text'
+        prose=[l for l in lines if 'objective' in line_key(l)[1]]
+        assert len(prose)==2 and all(kinds[line_key(l)]=='text' for l in prose)
+
+
 def margins_pdf(rotation=0):
     pdf=fitz.open()
     for n in range(1,7):

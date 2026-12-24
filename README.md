@@ -4,6 +4,8 @@
 
 # Ai4PDF-Local · 本地双栏论文阅读器
 
+支持打开或拖入 PDF、DOCX 和 DOC。Word 文件由本机 Windows 桌面版 Microsoft Word 转成阅读用 PDF，保留原文件，沿用双栏翻译和批注功能。
+
 [![License](https://img.shields.io/badge/License-AGPL--3.0--only-blue)](LICENSE)
 
 **Ai4PDF-Local 1.1.8-local.1** 是 [Teslajia/Ai4PDF](https://github.com/Teslajia/Ai4PDF) `v1.1.8`（提交 `2fcb64f9d17df191cf338544d34c380d906c01d9`）的修改版，提供面向本地模型的双栏论文阅读与翻译工作流。
@@ -14,7 +16,7 @@
 
 ## 相比上游的主要新增能力
 
-- 在 8766 端口提供「左右对照」模式（`static/parallel.js`）：左侧原文、右侧段落译文，支持边读边翻与预取、联动滚动、宽屏 55:45 可调分栏；其他端口保留原版界面。
+- 在 8766 端口提供「左右对照」模式（`static/parallel.js`）：左侧原文、右侧段落译文，支持边读边翻与预取、独立滚动与点击定位、宽屏 55:45 可调分栏；其他端口保留原版界面。
 - 通过 `local_model.py` 使用本地 `Ollama + translategemma:12b`，包含专用提示词和超长段落切分；仅通过本机回环地址通信，离线仍可阅读缓存，且无云端自动回退。
 - 通过 `ref_filter.py` 修正 IEEE 页眉和首字下沉识别，并提供可按文档保存的参考文献过滤开关。
 - 通过 `recovery.py` 以轻量 `.zh.json` 文件导出和恢复译文与阅读锚点。

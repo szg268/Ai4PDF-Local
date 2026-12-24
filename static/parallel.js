@@ -18,10 +18,10 @@ export function parallelReader(ctx) {
  <span id="limits" hidden><input id="lo" type="number" min="1" value="1"> – <input id="hi" type="number" min="1" value="1"></span>
  <select id="ahead" title="翻完一批自动继续，直到文末"><option value="0">不预取</option><option value="1">连续预取 1 页</option><option value="2">连续预取 2 页</option></select>
  <button id="execute">翻译</button><button id="hold">暂停</button>
- <label><input type="checkbox" id="linked"> 联动</label><label><input type="checkbox" id="refs"> 参考文献</label>
+ <label><input type="checkbox" id="refs"> 参考文献</label>
  <select id="transfer"><option value="">导出 / 恢复</option><option>中文 TXT</option><option>Markdown</option><option>备份 JSON</option><option>导入 JSON</option></select>
  <input hidden type="file" id="restore-json" accept=".json"><div id="side-status" role="status"></div></div><div id="side-text"></div></section>`)
- const right=$('#side-text'), bar=$('#split-bar'), scope=$('#scope'), ahead=$('#ahead'), linked=$('#linked')
+ const right=$('#side-text'), bar=$('#split-bar'), scope=$('#scope'), ahead=$('#ahead')
  let queue=[],running=null,paused=false,generation=0,timer,errors=new Map(),cards=new Map(),selected=null,targets=[],label='',anchor=null
  const page=()=>ctx.page
  let nextBatch=null,windowId=0
@@ -39,7 +39,7 @@ export function parallelReader(ctx) {
  const valuePresent=p=>!!value(p)
  function reset(){
   nextBatch=null
-  generation++;clearTimeout(timer);clearTimeout(scrollTimer);queue=[];targets=[];errors.clear();running?.abort();running=null;paused=false;selected=anchor=null;label='';picked=[];cards.clear();source='left';guard=0
+  generation++;clearTimeout(timer);clearTimeout(scrollTimer);queue=[];targets=[];errors.clear();running?.abort();running=null;paused=false;selected=anchor=null;label='';picked=[];cards.clear()
  }
  function add(list,priority,force=false,start=true){
   for(const p of list){
@@ -137,7 +137,6 @@ export function parallelReader(ctx) {
  }
  scope.onchange=()=>{set('scope',scope.value);limits();label='';targets=[];auto();status()}
  ahead.onchange=()=>{set('ahead',ahead.value);auto()}
- linked.onchange=()=>set('linked',linked.checked)
  function resume(){
   paused=false
   const retry=queue[0]
@@ -181,7 +180,6 @@ export function parallelReader(ctx) {
   cards.get(selected?.id)?.classList.remove('chosen')
   selected=p;picked=[];cards.get(p?.id)?.classList.add('chosen')
  }
- let source='left',guard=0
  function align(panel,node,offset=12){
   if(node)panel.scrollTop+=node.getBoundingClientRect().top-panel.getBoundingClientRect().top-offset
  }
@@ -194,7 +192,6 @@ export function parallelReader(ctx) {
    if(token!==generation||ctx.views.get(p.page)!==v||selected!==p)return
    v.viewport=pdfPage.getViewport({scale:v.scale})
   }
-  source='right';guard=performance.now()+250
   const b=rect(p),r=v.el.getBoundingClientRect(),area=left.getBoundingClientRect()
   left.scrollTop+=(b?.top??r.top)-area.top-55
   if(b&&flash){
@@ -213,33 +210,23 @@ export function parallelReader(ctx) {
   save({page:p.page,anchor})
  }
  left.addEventListener('click',e=>{
-  if(!active()||!getSelection().isCollapsed||e.target.closest('a,button,.annotation-overlays,.link-overlays'))return
+  if(!active()||!e.target.closest('.page')||!getSelection().isCollapsed||e.target.closest('a,button,.annotation-overlays,.link-overlays'))return
   const p=usable().find(p=>hit(p,{left:e.clientX,right:e.clientX,top:e.clientY,bottom:e.clientY}))
-  if(p){highlight(p);source='left';align(right,cards.get(p.id));remember(p);autoAt(p.page)}
+  if(p){highlight(p);align(right,cards.get(p.id));remember(p);autoAt(p.page)}
  })
+ // Scrolling updates reading progress and prefetch only. Clicks select paragraphs.
  let scrollTimer
- for(const panel of [left,right]){
-  const side=panel===left?'left':'right'
-  for(const type of ['wheel','pointerdown','touchstart','keydown'])panel.addEventListener(type,()=>{source=side;guard=0},{passive:true})
-  panel.addEventListener('scroll',()=>{
-   if(!active()||!cards.size||source!==side||performance.now()<guard)return
-   clearTimeout(scrollTimer)
-   scrollTimer=setTimeout(()=>{
-    if(!active()||!cards.size||source!==side)return
-    const top=panel.getBoundingClientRect().top+45
-    if(panel===right){
-     const p=usable().find(p=>cards.get(p.id)?.getBoundingClientRect().bottom>top)
-     if(p&&linked.checked){highlight(p);locate(p,false);autoAt(p.page)}
-    }else{
-     const n=[...ctx.views].find(([,v])=>v.el.getBoundingClientRect().bottom>top)?.[0]||page()
-     const p=usable().filter(p=>p.page===n).sort((a,b)=>Math.abs((rect(a)?.top??Infinity)-top)-Math.abs((rect(b)?.top??Infinity)-top))[0]
-     if(p){highlight(p);remember(p)}
-     if(linked.checked)align(right,cards.get(p?.id)||$('#leaf-'+n))
-     autoAt(n)
-    }
-   },220)
-  })
- }
+ left.addEventListener('scroll',()=>{
+  if(!active()||!cards.size)return
+  clearTimeout(scrollTimer)
+  scrollTimer=setTimeout(()=>{
+   if(!active()||!cards.size)return
+   const n=page(),top=left.getBoundingClientRect().top+45
+   const p=usable().filter(p=>p.page===n).sort((a,b)=>Math.abs((rect(a)?.top??Infinity)-top)-Math.abs((rect(b)?.top??Infinity)-top))[0]
+   if(p)remember(p)
+   autoAt(n)
+  },220)
+ })
  let lastPage
  function autoAt(n){if(lastPage!==n){lastPage=n;auto()}status()}
  function paint(p,initial=false){
@@ -255,7 +242,7 @@ export function parallelReader(ctx) {
   el.append(button('定位原文',()=>{}))
   if(focus&&focus!==el){
    const change=focus.getBoundingClientRect().top-y
-   if(change){guard=performance.now()+100;right.scrollTop+=change}
+   if(change)right.scrollTop+=change
   }
  }
  function render(){
@@ -274,18 +261,22 @@ export function parallelReader(ctx) {
   for(const p of list)paint(p,true)
  }
 
- async function resize(){
-  const p=selected
-  await build()
-  if(active()&&p){locate(p,false);align(right,cards.get(p.id))}
+ // build() restores the PDF position. Keep the visible translation in place
+ // while its lines reflow, even when the selected paragraph is off screen.
+ let pinned
+ bar.onpointerdown=e=>{
+  bar.setPointerCapture(e.pointerId);reader.style.userSelect='none'
+  const top=right.getBoundingClientRect().top
+  const node=[...right.children].find(el=>el.getBoundingClientRect().bottom>top)
+  pinned=node&&{node,offset:node.getBoundingClientRect().top-top}
  }
- bar.onpointerdown=e=>{bar.setPointerCapture(e.pointerId);reader.style.userSelect='none'}
  bar.onpointermove=e=>{
   if(!bar.hasPointerCapture(e.pointerId))return
   const r=reader.getBoundingClientRect(),w=Math.max(28,Math.min(75,100*(e.clientX-r.left)/r.width))+'%'
   reader.style.setProperty('--split',w);set('split',w)
+  if(pinned?.node.isConnected)align(right,pinned.node,pinned.offset)
  }
- bar.onlostpointercapture=()=>{reader.style.userSelect='';resize()}
+ bar.onlostpointercapture=()=>{reader.style.userSelect='';pinned=null;build()}
  function show(view,persist=true){
   const split=view==='parallel'
   if(persist&&doc())set('view.'+doc().id,view)
@@ -294,7 +285,7 @@ export function parallelReader(ctx) {
   if(!split){windowId++;nextBatch=null;clearTimeout(timer);clearTimeout(scrollTimer);queue=queue.filter(j=>j.explicit);return}
   $('#pdf-tab').classList.remove('active')
   reader.style.setProperty('--split',pref('split','55%'))
-  scope.value=pref('scope','auto');ahead.value=pref('ahead','2');linked.checked=pref('linked','true')==='true'
+  scope.value=pref('scope','auto');ahead.value=pref('ahead','2')
   $('#refs').checked=!!doc().state.includeReferences
   limits();render();lastPage=page();status()
  }
@@ -351,10 +342,9 @@ export function parallelReader(ctx) {
    toast('已恢复 '+result.imported+' 段，跳过冲突 '+result.conflicts+' 段')
   }catch(e){toast(e.message+' 请确认已打开匹配的原始 PDF。',true)}
  }
- return {active,show,choice,reset,restore,resize,manual,auto,
+ return {active,show,choice,reset,restore,resize:build,manual,auto,
   jump(n){
-   source='left';guard=0;highlight(null);anchor=null
-   if(linked.checked)align(right,$('#leaf-'+n))
+   highlight(null);anchor=null
    autoAt(n)
   },
   batch(list,name){

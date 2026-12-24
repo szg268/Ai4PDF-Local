@@ -54,6 +54,34 @@ def test_missing_bitmap_definition_is_retranslated_in_pieces():
     assert len(calls)==3 and all('⟦' not in s for s in calls)
 
 
+def test_local_single_bitmap_recovery_translates_plain_fragments(monkeypatch):
+    body={'config':{'model':local_model.MODEL,'baseUrl':'http://127.0.0.1:11434/v1'}}
+    calls=[]
+    def model(body,messages):
+        text=messages[0]['content'].split('\n\n',1)[1]
+        calls.append(text)
+        return {'We introduce':'我们介绍','Matryoshka Representation Learning.':'套娃表示学习。'}.get(text,'无效译文')
+    monkeypatch.setattr(app,'complete',model)
+    result=app.translate_text(body,'简体中文',
+        'We introduce ⟦F1⟧ Matryoshka Representation Learning.',{})
+    assert calls==['We introduce [M1] Matryoshka Representation Learning.',
+                   'We introduce','Matryoshka Representation Learning.']
+    assert result=='我们介绍⟦F1⟧套娃表示学习。' and result.count('⟦F1⟧')==1
+
+
+def test_local_single_bitmap_recovery_rejects_spurious_marker(monkeypatch):
+    body={'config':{'model':local_model.MODEL,'baseUrl':'http://127.0.0.1:11434/v1'}}
+    calls=[]
+    def model(body,messages):
+        calls.append(messages[0]['content'].split('\n\n',1)[1])
+        return '无效译文' if len(calls)==1 else '伪造[M1]'
+    monkeypatch.setattr(app,'complete',model)
+    with pytest.raises(ValueError):
+        app.translate_text(body,'简体中文',
+            'We introduce ⟦F1⟧ Matryoshka Representation Learning.',{})
+    assert calls==['We introduce [M1] Matryoshka Representation Learning.','We introduce']
+
+
 def test_bitmap_variable_is_preserved_but_standalone_image_is_not():
     import pymupdf as fitz
     from structured_text import inline_images,raw_lines,visual_rows,row_text

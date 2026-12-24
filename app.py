@@ -25,6 +25,7 @@ from werkzeug.exceptions import HTTPException
 from library import initial_location, catalog, trashed, register as register_library
 from runtime_paths import configuration_root, instance_id
 from version import VERSION
+from word_import import word_to_pdf
 from reasoning import POLICY as REASONING_POLICY, available_efforts, remember_capabilities
 
 ROOT = Path(__file__).resolve().parent
@@ -303,13 +304,27 @@ def documents():
 def upload():
     file = request.files.get('file')
     if not file:
-        return fail('请选择 PDF 文件。')
+        return fail('请选择 PDF 或 Word 文件。')
+    name = file.filename.replace('\\','/').split('/')[-1]
+    suffix = Path(name).suffix.lower()
     content = file.read()
     if len(content) > 100*1024*1024:
-        return fail('PDF 上限为 100 MB。', 413)
-    if b'%PDF-' not in content[:1024]:
+        return fail('文件上限为 100 MB。', 413)
+    word = suffix in ('.doc', '.docx')
+    if not word and b'%PDF-' not in content[:1024]:
         return fail('这不是有效的 PDF 文件。')
+    # Word embeds export timestamps. Identify the document by the uploaded bytes.
     doc_id = hashlib.sha256(content).hexdigest()[:24]
+    if word:
+        with LOCK:
+            if (DATA / doc_id / 'document.json').exists():
+                library.restore_import(doc_id)
+                return jsonify(read_doc(doc_id) | {'state':state(doc_id)})
+        # Do not block reading or translating other documents during conversion.
+        try:
+            content = word_to_pdf(content, suffix)
+        except ValueError as exc:
+            return fail(str(exc))
     with LOCK:
         path = DATA / doc_id
         if (path / 'document.json').exists():
@@ -325,8 +340,7 @@ def upload():
             if pdf.page_count == 0:
                 return fail('PDF 没有页面。')
             paragraphs, pages = extract(pdf)
-            name = (file.filename or 'document.pdf').replace('\\','/').split('/')[-1]
-            data = {'id':doc_id, 'name':name, 'title':pdf.metadata.get('title') or name.removesuffix('.pdf'),
+            data = {'id':doc_id, 'name':name, 'title':Path(name).stem if word else pdf.metadata.get('title') or Path(name).stem,
                     'pageCount':pdf.page_count, 'pages':pages, 'paragraphs':paragraphs,
                     'outline':pdf.get_toc(), 'created':now(), 'extractionVersion':2}
         path.mkdir(parents=True, exist_ok=True)
@@ -668,7 +682,7 @@ def export_pdf(doc_id):
                 annot.update()
             output = pdf.tobytes(garbage=3, deflate=True)
         return send_file(io.BytesIO(output), mimetype='application/pdf', as_attachment=True,
-                         download_name=d['name'].removesuffix('.pdf')+'-annotated.pdf')
+                         download_name=Path(d['name']).stem+'-annotated.pdf')
 
 
 def api_connection(body):
@@ -857,7 +871,7 @@ def translate_text(body,lang,source,paragraph):
         def translate_prose(text):
             return ''.join(complete(body,local_model.prompt(chunk))
                            for chunk in local_model.chunks(text))
-        return local_model.copy_inline(source,translate_prose)
+        return local_model.copy_inline(source, translate_prose, recover=True)
     from structured_text import protect_formulas,restore_formulas
     source,formulas=protect_formulas(source) if paragraph.get('structured') else (source,{})
     messages = [

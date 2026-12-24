@@ -14,7 +14,7 @@ def test_system_languages_without_api_immediate_persistence_and_live_controls(br
     expect(page.locator('html')).to_have_attribute('lang','zh-CN')
     assert page.locator('#target-language option').evaluate_all('(items)=>items.map(i=>i.value)')==['简体中文','繁體中文','한국어','日本語','English']
     page.locator('#settings').click()
-    for language,open_label,save_label,heading in [('zh-TW','開啟 PDF','儲存設定','設定'),('ko','PDF 열기','설정 저장','설정'),('ja','PDF を開く','設定を保存','設定'),('en','Open PDF','Save settings','Settings'),('zh-CN','打开 PDF','保存设置','设置')]:
+    for language,open_label,save_label,heading in [('zh-TW','開啟文件','儲存設定','設定'),('ko','문서 열기','설정 저장','설정'),('ja','文書を開く','設定を保存','設定'),('en','Open document','Save settings','Settings'),('zh-CN','打开文档','保存设置','设置')]:
         page.locator('#system-language').select_option(language)
         expect(page.locator('html')).to_have_attribute('lang',language)
         expect(page.locator('#import')).to_have_text(open_label)
